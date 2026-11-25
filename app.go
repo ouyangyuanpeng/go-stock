@@ -51,6 +51,7 @@ type App struct {
 	cronEntrys   map[string]cron.EntryID
 	cronEntrysMu sync.Mutex
 	AiTools      []data.Tool
+	toolsOnce    sync.Once
 	// SponsorInfo 会被定时任务（CheckUpdate）写入、Wails 绑定（GetSponsorInfo）与 isVip 并发读取，
 	// 必须 sponsorMu 保护，否则触发 runtime "concurrent map writes" fatal 直接闪退
 	SponsorInfo map[string]any
@@ -65,6 +66,7 @@ type App struct {
 	stockAlertMu       sync.Mutex
 	stockAlertLastSent map[string]time.Time
 	priceAtAlertReset  map[string]float64
+	tdxUnusualMonitor  tdxUnusualMonitor
 	feishuBotMu        sync.Mutex
 	feishuBot          *agent.FeishuBot
 }
@@ -75,18 +77,22 @@ func NewApp() *App {
 	cache := freecache.NewCache(cacheSize)
 	c := cron.New(cron.WithSeconds(), cron.WithChain(cron.Recover(cron.DefaultLogger)))
 	c.Start()
-	var tools []data.Tool
-	tools = data.Tools(tools)
 	return &App{
 		cache:              cache,
 		cron:               c,
 		cronEntrys:         make(map[string]cron.EntryID),
-		AiTools:            tools,
 		agentSessions:      make(map[string]*agentRunSession),
 		summarySessions:    make(map[string]*summarySession),
 		stockAlertLastSent: make(map[string]time.Time),
 		priceAtAlertReset:  make(map[string]float64),
 	}
+}
+
+func (a *App) getAiTools() []data.Tool {
+	a.toolsOnce.Do(func() {
+		a.AiTools = data.Tools(a.AiTools)
+	})
+	return a.AiTools
 }
 
 func (a *App) setCronEntry(key string, id cron.EntryID) {
@@ -292,7 +298,7 @@ func (a *App) CheckSponsorCode(sponsorCode string) map[string]any {
 	if sponsorCode == "" {
 		return map[string]any{"code": 0, "msg": "赞助码不能为空,请输入正确的赞助码!"}
 	}
-	raw, err := data.SafeDecryptSponsorCode(sponsorCode, BuildKey)
+	raw, err := data.DecodeSponsorCode(sponsorCode, BuildKey)
 	if err != nil || len(raw) == 0 {
 		logger.SugaredLogger.Errorf("赞助码校验失败: %v", err)
 		// 区分"复制带入不可见字符"与"码本身无效"：前者用户重新完整复制即可解决，
@@ -355,9 +361,9 @@ func (a *App) CheckUpdate(flag int) {
 
 	sponsorCode := strutil.Trim(a.GetConfig().SponsorCode)
 	if sponsorCode != "" {
-		raw, err := data.SafeDecryptSponsorCode(sponsorCode, BuildKey)
+		raw, err := data.DecodeSponsorCode(sponsorCode, BuildKey)
 		if err != nil {
-			logger.SugaredLogger.Errorf("赞助码解密失败: %s", err.Error())
+			logger.SugaredLogger.Errorf("赞助码校验失败: %s", err.Error())
 			emitFailed("sponsor", "赞助码校验失败，无法检查更新。")
 			return
 		}
@@ -741,9 +747,9 @@ func (a *App) isVip(sponsorCode string, downloadUrl string, releaseVersion *mode
 	vipLevel := "0"
 	sponsorCode = strutil.Trim(a.GetConfig().SponsorCode)
 	if sponsorCode != "" {
-		raw, err := data.SafeDecryptSponsorCode(sponsorCode, BuildKey)
+		raw, err := data.DecodeSponsorCode(sponsorCode, BuildKey)
 		if err != nil {
-			logger.SugaredLogger.Errorf("赞助码解密失败: %s", err.Error())
+			logger.SugaredLogger.Errorf("赞助码校验失败: %s", err.Error())
 			return "", "0", false
 		}
 		if err = a.setSponsorInfo(raw); err != nil {
@@ -896,11 +902,7 @@ func GetSource(tags []string) string {
 func (a *App) domReady(ctx context.Context) {
 	defer PanicHandler()
 	defer func() {
-		// 增加延迟确保前端已准备好接收事件
-		go func() {
-			time.Sleep(2 * time.Second)
-			runtime.EventsEmit(a.ctx, "loadingMsg", "done")
-		}()
+		go runtime.EventsEmit(a.ctx, "loadingMsg", "done")
 	}()
 
 	//if stocksBin != nil && len(stocksBin) > 0 {
@@ -1062,6 +1064,16 @@ func (a *App) domReady(ctx context.Context) {
 			logger.SugaredLogger.Errorf("AddFunc MonitorFollowedStockCostPrices error:%s", err.Error())
 		} else {
 			a.setCronEntry("MonitorFollowedStockCostPrices", idCostPrice)
+		}
+
+		if oldID, ok := a.getCronEntry("TdxUnusual"); ok {
+			a.cron.Remove(oldID)
+		}
+		idUnusual, err := a.cron.AddFunc("@every 30s", a.pollTdxUnusual)
+		if err != nil {
+			logger.SugaredLogger.Errorf("AddFunc TdxUnusual error:%s", err.Error())
+		} else {
+			a.setCronEntry("TdxUnusual", idUnusual)
 		}
 
 		// 后台买卖点信号监控节拍：窗口最小化时前端定时器会被深度节流，故由 Go 侧按「扫描间隔」设置唤醒前端引擎（默认 60s）
@@ -1431,7 +1443,7 @@ func (a *App) AddCronTask(follow data.FollowedStock) func() {
 		go runtime.EventsEmit(a.ctx, "warnMsg", "开始自动分析"+follow.Name+"_"+follow.StockCode)
 		ai := data.NewDeepSeekOpenAi(a.ctx, follow.AiConfigId)
 		thinking := data.GetSettingConfig().GetAIConfigThinking(follow.AiConfigId)
-		msgs := ai.NewChatStream(follow.Name, follow.StockCode, "", nil, a.AiTools, thinking)
+		msgs := ai.NewChatStream(follow.Name, follow.StockCode, "", nil, a.getAiTools(), thinking)
 		var res strings.Builder
 
 		chatId := ""
@@ -1789,6 +1801,9 @@ func MonitorAiRecommendStockPrices(a *App) {
 	stockCodeMap := make(map[string]*models.AiRecommendStocks)
 	for i := range aiRecommendStocks {
 		stock := &aiRecommendStocks[i]
+		if data.IsSoftDeletedFollowedStock(stock.StockCode) {
+			continue
+		}
 		stopLossPrice, _ := convertor.ToFloat(stock.RecommendStopLossPrice)
 		if stock.RecommendBuyPriceMin <= 0 && stock.RecommendStopProfitPriceMin <= 0 && stopLossPrice <= 0 {
 			continue
@@ -2199,6 +2214,57 @@ func (a *App) Greet(stockCode string) *data.StockInfo {
 	return stockInfo
 }
 
+// GetFollowStockInfos batches the realtime quote request for the currently selected follow group.
+// The quote service accepts multiple symbols per request, avoiding one Wails call and one HTTP
+// round trip for every followed stock during page load or group switching.
+func (a *App) GetFollowStockInfos(groupId int) *[]data.StockInfo {
+	empty := make([]data.StockInfo, 0)
+	follows := data.NewStockDataApi().GetFollowList(groupId)
+	if follows == nil || len(*follows) == 0 {
+		return &empty
+	}
+
+	const batchSize = 100
+	quoteByCode := make(map[string]data.StockInfo, len(*follows))
+	api := data.NewStockDataApi()
+	for start := 0; start < len(*follows); start += batchSize {
+		end := min(start+batchSize, len(*follows))
+		codes := make([]string, 0, end-start)
+		for _, follow := range (*follows)[start:end] {
+			codes = append(codes, follow.StockCode)
+		}
+		quotes, err := api.GetStockCodeRealTimeData(codes...)
+		if err != nil || quotes == nil {
+			logger.SugaredLogger.Warnf("batch follow quotes failed: %v", err)
+			continue
+		}
+		for _, quote := range *quotes {
+			quoteByCode[canonicalFollowStockCode(quote.Code)] = quote
+		}
+	}
+
+	// Keep the database sort order stable for the frontend even when quote providers
+	// return the mixed-market symbols in a different order.
+	infos := make([]data.StockInfo, 0, len(quoteByCode))
+	for _, follow := range *follows {
+		quote, ok := quoteByCode[canonicalFollowStockCode(follow.StockCode)]
+		if !ok {
+			continue
+		}
+		addStockFollowData(follow, &quote)
+		infos = append(infos, quote)
+	}
+	return &infos
+}
+
+func canonicalFollowStockCode(code string) string {
+	code = strings.ToLower(strings.TrimSpace(code))
+	if strings.HasPrefix(code, "us") {
+		return "gb_" + code[2:]
+	}
+	return code
+}
+
 // StockRealtimeQuote 轻量实时行情：只带列表展示所需的最新价、昨收与当日涨跌幅。
 type StockRealtimeQuote struct {
 	Code          string  `json:"code"`
@@ -2284,6 +2350,70 @@ func (a *App) StopMarketSignalScan() {
 // GetMarketSignalScanStatus 查询全市场买卖点扫描进度快照
 func (a *App) GetMarketSignalScanStatus() data.MarketSignalScanProgress {
 	return data.GetMarketSignalScanStatus()
+}
+
+// StartMassZoneScan 启动全市场 MASS 反转预警扫描（通达信数据源，日K）。
+// 筛出当前处于 Mass Index 反转预警窗口且处于多头/上升趋势的标的，事件推送：
+//   - massZoneScanProgress：进度快照（Go 侧 300ms 节流）
+//   - massZoneScanHit：单条命中
+func (a *App) StartMassZoneScan(req data.MassZoneScanRequest) error {
+	return data.StartMassZoneScan(req, data.MassZoneScanCallbacks{
+		OnProgress: func(p data.MassZoneScanProgress) {
+			if a.ctx != nil {
+				runtime.EventsEmit(a.ctx, "massZoneScanProgress", p)
+			}
+		},
+		OnHit: func(h data.MassZoneHit) {
+			if a.ctx != nil {
+				runtime.EventsEmit(a.ctx, "massZoneScanHit", h)
+			}
+		},
+	})
+}
+
+// StopMassZoneScan 停止全市场 MASS 预警扫描（异步生效）
+func (a *App) StopMassZoneScan() {
+	data.StopMassZoneScan()
+}
+
+// GetMassZoneScanStatus 查询全市场 MASS 预警扫描进度快照
+func (a *App) GetMassZoneScanStatus() data.MassZoneScanProgress {
+	return data.GetMassZoneScanStatus()
+}
+
+// StartMassBacktest 启动 MASS 反转策略全市场回测（通达信数据源，日K）。
+// 「凸起首日收盘买入」为固定入场，9 种卖出策略并行模拟，事件推送：
+//   - massBacktestProgress：进度快照（Go 侧 300ms 节流）
+//   - massBacktestEvent：单条入场事件（含各卖出策略收益率/持有天数）
+//   - massBacktestResult：回测结束后的全部 策略×趋势分桶 统计
+func (a *App) StartMassBacktest(req data.MassBacktestRequest) error {
+	return data.StartMassBacktest(req, data.MassBacktestCallbacks{
+		OnProgress: func(p data.MassBacktestProgress) {
+			if a.ctx != nil {
+				runtime.EventsEmit(a.ctx, "massBacktestProgress", p)
+			}
+		},
+		OnEvent: func(e data.MassBacktestEvent) {
+			if a.ctx != nil {
+				runtime.EventsEmit(a.ctx, "massBacktestEvent", e)
+			}
+		},
+		OnResult: func(r data.MassBacktestResult) {
+			if a.ctx != nil {
+				runtime.EventsEmit(a.ctx, "massBacktestResult", r)
+			}
+		},
+	})
+}
+
+// StopMassBacktest 停止 MASS 策略回测（异步生效）
+func (a *App) StopMassBacktest() {
+	data.StopMassBacktest()
+}
+
+// GetMassBacktestStatus 查询 MASS 策略回测进度快照
+func (a *App) GetMassBacktestStatus() data.MassBacktestProgress {
+	return data.GetMassBacktestStatus()
 }
 
 func (a *App) Follow(stockCode string) string {
@@ -2514,7 +2644,7 @@ func (a *App) NewChatStream(stock, stockCode, question string, aiConfigId int, s
 	}()
 	var msgs <-chan map[string]any
 	if enableTools {
-		msgs = data.NewDeepSeekOpenAi(a.ctx, aiConfigId).NewChatStream(stock, stockCode, question, sysPromptId, a.AiTools, think)
+		msgs = data.NewDeepSeekOpenAi(a.ctx, aiConfigId).NewChatStream(stock, stockCode, question, sysPromptId, a.getAiTools(), think)
 	} else {
 		msgs = data.NewDeepSeekOpenAi(a.ctx, aiConfigId).NewChatStream(stock, stockCode, question, sysPromptId, []data.Tool{}, think)
 	}
@@ -2659,7 +2789,12 @@ func (a *App) UpdateConfig(settingConfig *data.SettingConfig) string {
 		a.setCronEntry("MonitorStockPrices", id)
 	}
 
-	return data.UpdateConfig(settingConfig)
+	oldUnusual := data.GetSettingConfig().TdxUnusualNotify
+	result := data.UpdateConfig(settingConfig)
+	if result == "保存成功！" && oldUnusual != settingConfig.TdxUnusualNotify {
+		a.tdxUnusualMonitor.reset()
+	}
+	return result
 }
 
 func (a *App) GetConfig() *data.SettingConfig {
@@ -3024,6 +3159,18 @@ func (a *App) GetAllStockConcepts() []data.ConceptStock {
 
 func (a *App) GetStockConceptsByStockCode(stockCode string) []data.ConceptStock {
 	return data.NewStockConceptApi(db.Dao).GetStockConceptsByStockCode(stockCode)
+}
+
+// GetStockHolderNumData 获取股票最新一期股东户数、较上期变化及筹码集中度数据（仅A股，港股/美股返回空）
+func (a *App) GetStockHolderNumData(stockCode string) *models.StockHolderNumRespResult {
+	if data.IsHKStockCode(stockCode) || data.IsUSStockCode(stockCode) {
+		return nil
+	}
+	res := data.NewStockDataApi().GetStockHolderNum(stockCode)
+	if res == nil || len(res.Result.Data) == 0 {
+		return nil
+	}
+	return &res.Result.Data[0]
 }
 
 func (a *App) GetStockKLine(stockCode, stockName string, days int64) *[]data.KLineData {
@@ -3508,7 +3655,7 @@ func (a *App) SummaryStockNews(question string, aiConfigId int, sysPromptId *int
 	var msgs <-chan map[string]any
 	if enableTools {
 		// 临时屏蔽响应较慢的工具（见 data.tempDisabledToolNames），避免拖长 AI 总结等待时间
-		msgs = aiClient.NewSummaryStockNewsStreamWithTools(question, sysPromptId, data.FilterTempDisabledTools(a.AiTools), think, history, images)
+		msgs = aiClient.NewSummaryStockNewsStreamWithTools(question, sysPromptId, data.FilterTempDisabledTools(a.getAiTools()), think, history, images)
 	} else {
 		msgs = aiClient.NewSummaryStockNewsStream(question, sysPromptId, think, history, images)
 	}

@@ -1,5 +1,5 @@
 <script setup>
-import {computed, h, onBeforeMount, onBeforeUnmount, onMounted, ref, reactive, watch} from 'vue'
+import {computed, h, nextTick, onBeforeMount, onBeforeUnmount, onMounted, ref, reactive, watch} from 'vue'
 import {useRouter} from 'vue-router'
 import {
   GetAiRecommendStocksList,
@@ -22,6 +22,7 @@ import { BUY_SELL_MAX_SCORE } from "./kline/calc";
 import sparkLine from "./stockSparkLine.vue"
 import {MdPreview} from "md-editor-v3";
 import {format} from "date-fns";
+import {boardByCodeRef, codeDigits, conceptOptionsRef, ensureBoardData, industryOptionsRef} from "./useStockBoard";
 
 const notify = useNotification()
 const vipLevel=ref("");
@@ -55,6 +56,8 @@ onBeforeMount(()=> {
   })
 })
 onMounted(() => {
+  // 板块/概念映射懒加载（过滤下拉与表格列用），失败不影响信号功能
+  ensureBoardData()
   query({
     page: 1,
     pageSize: paginationReactive.pageSize,
@@ -741,14 +744,8 @@ function filterByStock(item) {
   handlePageChange(1)
 }
 
-// 历史表格高度：页签拆分后统计区与表格不再同屏，直接用固定高度
-const tableHeightStyle = {
-  height: 'max(240px, calc(100vh - 250px))',
-  marginTop: '10px'
-}
-
 // ===== 买卖点信号快照 =====
-// 扫描「推荐统计」所选区间的推荐股池，复用「信号监控」面板同一套算法（14 路共振 + 图表门控）：
+// 扫描「推荐统计」所选区间的推荐股池，复用「信号监控」面板同一套算法（15 路共振 + 图表门控）：
 // 取数口径（复权、最近一年窗口、MIN_BARS 门控）与买卖点算法都走 kline/signalMonitor 的 detectRecentBuySell，避免两处定义漂移。
 const SIGNAL_FETCH_CONCURRENCY = 4
 const signalKltRef = ref('101')
@@ -798,9 +795,9 @@ try {
   if (signalRangeOptions.some((o) => o.value === saved.days)) signalDaysRef.value = saved.days
 } catch { /* 脏数据忽略 */ }
 
-// 强度分档：命中路数越多越强（14 路全中=100%）。阈值按满分比例维持（10 路 7/5 ≈ 14 路 10/7）
+// 强度分档：命中路数越多越强（15 路全中=100%）。阈值按满分比例维持（14 路 10/7 ≈ 15 路 11/7）
 function strengthType(score) {
-  if (score >= 10) return 'error'
+  if (score >= 11) return 'error'
   if (score >= 7) return 'warning'
   return 'info'
 }
@@ -812,14 +809,58 @@ const signalKindOptions = [
   { label: '买点', value: 'buy' },
   { label: '卖点', value: 'sell' },
 ]
+/** 命中信号筛选（多选）：不选=全部；任一=命中任一所选信号 / 全部=需同时命中全部所选信号 */
+const signalHitRef = ref([])
+const signalHitMatchRef = ref('any')
+const signalHitMatchOptions = [
+  { label: '任一', value: 'any' },
+  { label: '全部', value: 'all' },
+]
+/** 所属板块（行业）/概念筛选（多选，维度间取交集）：数据来自本地 all_stock_info，懒加载一次 */
+const signalIndustryRef = ref([])
+const signalConceptRef = ref([])
+/** 信号名从当前轮扫描结果动态收集（reasons 为数组），避免硬编码清单与算法漂移 */
+const signalHitOptions = computed(() => {
+  const seen = new Set()
+  for (const r of signalRowsRef.value) {
+    for (const s of r.reasons || []) if (s) seen.add(s)
+  }
+  return [...seen].sort().map((s) => ({ label: s, value: s }))
+})
 const visibleSignalRows = computed(() => {
-  const k = signalKindRef.value
-  return k ? signalRowsRef.value.filter((s) => s.kind === k) : signalRowsRef.value
+  let arr = signalRowsRef.value
+  if (signalKindRef.value) arr = arr.filter((s) => s.kind === signalKindRef.value)
+  const sel = signalHitRef.value
+  if (sel.length) {
+    arr = arr.filter((r) => {
+      const rs = r.reasons || []
+      return signalHitMatchRef.value === 'all'
+        ? sel.every((x) => rs.includes(x))
+        : sel.some((x) => rs.includes(x))
+    })
+  }
+  // 所属板块/概念过滤：维度间取交集（同时满足），维度内任一命中；无板块数据（港美股/未同步）视为不匹配
+  const industrySel = signalIndustryRef.value
+  if (industrySel.length) {
+    arr = arr.filter((r) => {
+      const b = boardByCodeRef.value.get(codeDigits(r.code))
+      return b && industrySel.includes(b.industry)
+    })
+  }
+  const conceptSel = signalConceptRef.value
+  if (conceptSel.length) {
+    arr = arr.filter((r) => {
+      const b = boardByCodeRef.value.get(codeDigits(r.code))
+      return b && (b.concepts || []).some((c) => conceptSel.includes(c))
+    })
+  }
+  return arr
 })
 /** 命中数文案：筛选生效时显示「筛选后/总数」，未筛选只显示总数 */
 const signalCountText = computed(() => {
   const total = signalRowsRef.value.length
-  return signalKindRef.value ? `${visibleSignalRows.value.length}/${total} 只` : `${total} 只`
+  const filtered = signalKindRef.value || signalHitRef.value.length || signalIndustryRef.value.length || signalConceptRef.value.length
+  return filtered ? `${visibleSignalRows.value.length}/${total} 只` : `${total} 只`
 })
 
 // ===== 最新行情：随每次扫描批量拉取，供信号表展示最新价/当日涨跌幅/相对信号点涨跌幅 =====
@@ -845,6 +886,74 @@ async function refreshSignalQuotes(rows) {
     quoteMapRef.value = map
   } catch (e) { /* 行情拉取失败不影响信号列表 */ }
 }
+
+// ===== 扫描结果缓存：每轮扫描（手动/定时）快照存 localStorage，重启后自动恢复最近一轮，可回看历史轮次 =====
+const SIGNAL_CACHE_KEY = 'ai-recommend-signal-scan-cache'
+const SIGNAL_CACHE_MAX_SCANS = 8
+const signalSnapshotsRef = ref([])
+const signalViewIndexRef = ref(0)
+
+const signalSnapshotOptions = computed(() => signalSnapshotsRef.value.map((s, i) => {
+  const pool = ((s.poolDate && s.poolDate.length >= 10) ? s.poolDate.slice(5) : (s.poolDate || '')) +
+      (s.poolDays > 1 ? `近${s.poolDays}日` : '今日')
+  return {
+    label: `${i === 0 ? '最新 ' : ''}${s.at ? format(new Date(s.at), 'MM-dd HH:mm') : '—'} · ${pool} · ${(s.rows || []).length}信号`,
+    value: i,
+  }
+}))
+
+/** 切换查看某轮缓存快照（只影响展示与行情刷新，不动定时通知基线） */
+function viewSignalSnapshot(idx) {
+  const snap = signalSnapshotsRef.value[idx]
+  if (!snap) return
+  signalViewIndexRef.value = idx
+  signalRowsRef.value = snap.rows || []
+  signalInsufficientRef.value = snap.insufficient || 0
+  signalScanned.value = true
+  signalLastScanAtRef.value = snap.at ? format(new Date(snap.at), 'HH:mm') : ''
+  refreshSignalQuotes(signalRowsRef.value)
+}
+
+function persistSignalCache() {
+  const arr = signalSnapshotsRef.value.slice(0, SIGNAL_CACHE_MAX_SCANS)
+  signalSnapshotsRef.value = arr
+  try {
+    localStorage.setItem(SIGNAL_CACHE_KEY, JSON.stringify(arr))
+  } catch {
+    // 容量超限：丢掉较老的一半再试一次，仍失败则放弃持久化（内存中仍可回看）
+    try {
+      const half = arr.slice(0, Math.max(1, Math.ceil(arr.length / 2)))
+      signalSnapshotsRef.value = half
+      localStorage.setItem(SIGNAL_CACHE_KEY, JSON.stringify(half))
+    } catch { /* ignore */ }
+  }
+}
+
+/** 启动恢复最近一轮扫描结果，并重建定时通知基线，避免重启后把存量信号当新增误报 */
+function loadSignalCache() {
+  try {
+    const arr = JSON.parse(localStorage.getItem(SIGNAL_CACHE_KEY) || '[]')
+    if (Array.isArray(arr) && arr.length) {
+      signalSnapshotsRef.value = arr
+      viewSignalSnapshot(0)
+      const snap = arr[0]
+      lastSignalParams = `${snap.klt}|${snap.score}|${snap.days}`
+      lastSignalKeys = new Set((snap.rows || []).map((s) => `${s.code}|${s.kind}|${s.time}`))
+    }
+  } catch { /* 脏数据忽略 */ }
+}
+
+function clearSignalCache() {
+  signalSnapshotsRef.value = []
+  signalViewIndexRef.value = 0
+  signalRowsRef.value = []
+  signalScanned.value = false
+  signalInsufficientRef.value = 0
+  signalLastScanAtRef.value = ''
+  try { localStorage.removeItem(SIGNAL_CACHE_KEY) } catch { /* ignore */ }
+  message.success('已清除扫描结果缓存')
+}
+loadSignalCache()
 
 // 逐只票扫描最近窗口内的买卖点；并发受限，单只失败不影响其余；扫描不限数量，但先按代码去重
 // silent=true 为定时触发：股池为空不弹警告，完成后与上一轮 diff，新增信号走应用内通知
@@ -912,6 +1021,21 @@ async function scanSignals(silent = false) {
     lastSignalKeys = keys
     lastSignalParams = params
     signalLastScanAtRef.value = new Date().toTimeString().slice(0, 5)
+    // 本轮扫描结果入缓存（手动/定时均存），可在「轮次」下拉回看，最多保留 8 轮
+    signalSnapshotsRef.value.unshift({
+      at: Date.now(), klt, score, days,
+      poolDate: todayStatsRef.value.date || '',
+      poolDays: statsDaysRef.value,
+      rows: out,
+      insufficient: signalInsufficientRef.value,
+    })
+    persistSignalCache()
+    if (silent && signalViewIndexRef.value > 0) {
+      // 定时扫描不打断正在回看的历史轮次
+      viewSignalSnapshot(signalViewIndexRef.value)
+    } else {
+      signalViewIndexRef.value = 0
+    }
   } finally {
     signalLoading.value = false
   }
@@ -972,6 +1096,20 @@ const signalColumns = [
     ]
   },
   {
+    // 所属板块/概念：主行为行业，副行为概念（可能很多，截断展示，悬浮看全量）
+    title: '板块/概念', key: 'board', width: 150,
+    render: (row) => {
+      const b = boardByCodeRef.value.get(codeDigits(row.code))
+      if (!b) return h(NText, { depth: 3, style: 'font-size:12px;' }, { default: () => '—' })
+      const concepts = (b.concepts || []).slice(0, 6).join('、') + ((b.concepts || []).length > 6 ? ' 等' : '')
+      return h(NEllipsis, { lineClamp: 2, style: 'font-size:12px;' },
+        {
+          default: () => `${b.industry || '—'}${concepts ? ' · ' + concepts : ''}`,
+          tooltip: () => `${b.industry || '—'}${concepts ? '\n概念：' + (b.concepts || []).join('、') : ''}`
+        })
+    }
+  },
+  {
     title: '方向', key: 'kind', width: 70,
     render: (row) => h(NTag, { size: 'tiny', bordered: false, type: row.kind === 'buy' ? 'error' : 'success' },
       { default: () => row.kind === 'buy' ? '买点' : '卖点' })
@@ -1025,7 +1163,7 @@ const signalColumns = [
 </script>
 
 <template>
-  <n-tabs type="line" animated size="small" display-directive="show" v-model:value="activeTabRef">
+  <n-tabs class="recommend-tabs" type="line" animated size="small" display-directive="show" v-model:value="activeTabRef">
     <n-tab-pane name="stats" tab="推荐统计">
       <div class="today-stats">
         <div class="today-stats__header">
@@ -1107,44 +1245,65 @@ const signalColumns = [
           :row-key="(rowData)=>rowData.ID"
           @update:page="handlePageChange"
           flex-height
-          :style="tableHeightStyle"
+          style="height: 100%; margin-top: 10px"
       />
     </n-tab-pane>
     <n-tab-pane name="signal" tab="买卖点信号">
-      <div class="signal-bar">
-        <n-date-picker size="tiny" v-model:value="statsDateRef" type="date" :clearable="false"
-                       style="width: 130px" @update:value="onStatsDateChange" />
-        <n-tag v-for="opt in statsRangeOptions" :key="opt.value" size="small" :bordered="false"
-               :type="statsDaysRef === opt.value ? 'primary' : 'default'" style="cursor:pointer"
-               @click="onStatsRangeChange(opt.value)">{{opt.label}}</n-tag>
-        <n-select size="small" v-model:value="signalKltRef" :options="signalKltOptions" style="width: 110px" />
-        <n-select size="small" v-model:value="signalScoreRef" :options="signalScoreOptions" style="width: 110px" />
-        <n-select size="small" v-model:value="signalDaysRef" :options="signalRangeOptions" style="width: 110px" />
-        <n-button size="small" type="primary" ghost :loading="signalLoading" @click="scanSignals()">扫描买卖点</n-button>
-        <n-select size="small" v-model:value="signalKindRef" :options="signalKindOptions" style="width: 92px" />
-        <n-divider vertical />
-        <n-text depth="3" style="font-size:12px">定时</n-text>
-        <n-switch size="small" v-model:value="signalAutoRef" />
-        <n-select size="small" v-model:value="signalAutoMinRef" :options="signalAutoOptions"
-                  style="width: 92px" :disabled="!signalAutoRef" />
-        <n-text depth="3" style="font-size:12px" v-if="signalLastScanAtRef">上次扫描 {{signalLastScanAtRef}}</n-text>
-        <n-text depth="3" style="font-size:12px" v-if="signalLoading">扫描中 {{signalProgress.done}}/{{signalProgress.total}}</n-text>
-        <n-text depth="3" style="font-size:12px" v-else-if="signalScanned">命中 {{signalCountText}} · 数据不足 {{signalInsufficientRef}} 只</n-text>
+      <div class="signal-pane">
+        <div class="signal-bar">
+          <n-date-picker size="tiny" v-model:value="statsDateRef" type="date" :clearable="false"
+                         style="width: 130px" @update:value="onStatsDateChange" />
+          <n-tag v-for="opt in statsRangeOptions" :key="opt.value" size="small" :bordered="false"
+                 :type="statsDaysRef === opt.value ? 'primary' : 'default'" style="cursor:pointer"
+                 @click="onStatsRangeChange(opt.value)">{{opt.label}}</n-tag>
+          <n-select size="small" v-model:value="signalKltRef" :options="signalKltOptions" style="width: 110px" />
+          <n-select size="small" v-model:value="signalScoreRef" :options="signalScoreOptions" style="width: 110px" />
+          <n-select size="small" v-model:value="signalDaysRef" :options="signalRangeOptions" style="width: 110px" />
+          <n-button size="small" type="primary" ghost :loading="signalLoading" @click="scanSignals()">扫描买卖点</n-button>
+          <n-select size="small" v-model:value="signalKindRef" :options="signalKindOptions" style="width: 92px" />
+          <n-select size="small" v-model:value="signalIndustryRef" :options="industryOptionsRef" multiple clearable filterable
+                    :max-tag-count="1" :consistent-menu-width="false" style="width: 150px" placeholder="所属板块" />
+          <n-select size="small" v-model:value="signalConceptRef" :options="conceptOptionsRef" multiple clearable filterable
+                    :max-tag-count="1" :consistent-menu-width="false" style="width: 150px" placeholder="概念" />
+          <n-select size="small" v-model:value="signalHitMatchRef" :options="signalHitMatchOptions"
+                    style="width: 72px" :disabled="!signalHitRef.length" />
+          <n-select size="small" v-model:value="signalHitRef" :options="signalHitOptions" multiple clearable filterable
+                    :max-tag-count="1" :consistent-menu-width="false" style="width: 210px" placeholder="命中信号" />
+          <n-divider vertical />
+          <n-text depth="3" style="font-size:12px">轮次</n-text>
+          <n-select size="small" :value="signalViewIndexRef" :options="signalSnapshotOptions"
+                    style="width: 210px" placeholder="无缓存" :disabled="!signalSnapshotsRef.length"
+                    @update:value="viewSignalSnapshot" />
+          <n-button v-if="signalSnapshotsRef.length" size="small" quaternary type="error"
+                    @click="clearSignalCache">清除</n-button>
+          <n-divider vertical />
+          <n-text depth="3" style="font-size:12px">定时</n-text>
+          <n-switch size="small" v-model:value="signalAutoRef" />
+          <n-select size="small" v-model:value="signalAutoMinRef" :options="signalAutoOptions"
+                    style="width: 92px" :disabled="!signalAutoRef" />
+          <n-text depth="3" style="font-size:12px" v-if="signalLastScanAtRef">上次扫描 {{signalLastScanAtRef}}</n-text>
+          <n-text depth="3" style="font-size:12px" v-if="signalLoading">扫描中 {{signalProgress.done}}/{{signalProgress.total}}</n-text>
+          <n-text depth="3" style="font-size:12px" v-else-if="signalScanned">命中 {{signalCountText}} · 数据不足 {{signalInsufficientRef}} 只</n-text>
+        </div>
+        <n-text depth="3" style="font-size:12px; display:block; margin: 6px 0;">
+          扫描范围：「推荐统计」所选区间（{{todayStatsRef.date || '今日'}}）的推荐股池，按股票代码去重后全量扫描（不限数量）；
+          K 线取最近一年（不低于信号门控所需最少根数），检测口径与「信号监控」面板一致（15 路共振 + 图表门控），强度=命中路数/15。
+          所选时间范围内命中的信号全部列出（同一股票同方向多条信号会逐条展示）。
+          开启「定时」后按间隔自动扫描，发现新增信号推送应用内通知（调整周期/灵敏度/时间范围后的首轮不通知，重新建立基线）。
+          每轮扫描结果自动缓存（最多 8 轮），重启后自动恢复最近一轮；通过「轮次」可回看历史扫描，正在回看时定时扫描不会打断。
+        </n-text>
+        <div class="signal-table-wrap">
+          <n-data-table
+            flex-height
+            size="small"
+            :columns="signalColumns"
+            :data="visibleSignalRows"
+            :loading="signalLoading"
+            :row-key="(row) => row.code + '|' + row.kind + '|' + row.time"
+            style="height: 100%"
+          />
+        </div>
       </div>
-      <n-text depth="3" style="font-size:12px; display:block; margin: 6px 0;">
-        扫描范围：「推荐统计」所选区间（{{todayStatsRef.date || '今日'}}）的推荐股池，按股票代码去重后全量扫描（不限数量）；
-        K 线取最近一年（不低于信号门控所需最少根数），检测口径与「信号监控」面板一致（14 路共振 + 图表门控），强度=命中路数/14。
-        所选时间范围内命中的信号全部列出（同一股票同方向多条信号会逐条展示）。
-        开启「定时」后按间隔自动扫描，发现新增信号推送应用内通知（调整周期/灵敏度/时间范围后的首轮不通知，重新建立基线）。
-      </n-text>
-      <n-data-table
-        size="small"
-        :columns="signalColumns"
-        :data="visibleSignalRows"
-        :loading="signalLoading"
-        :row-key="(row) => row.code + '|' + row.kind + '|' + row.time"
-        :style="{ height: 'max(240px, calc(100vh - 330px))' }"
-      />
     </n-tab-pane>
   </n-tabs>
 
@@ -1207,7 +1366,43 @@ const signalColumns = [
 </template>
 
 <style scoped>
+.recommend-tabs {
+  height: 100%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.recommend-tabs :deep(.n-tabs-nav) {
+  flex: 0 0 auto;
+}
+.recommend-tabs :deep(.n-tabs-pane-wrapper) {
+  flex: 1 1 0;
+  min-height: 0;
+}
+.recommend-tabs :deep(.n-tab-pane) {
+  height: 100%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.recommend-tabs :deep(.n-data-table) {
+  flex: 1 1 0;
+  min-height: 0;
+}
 /* ===== 买卖点信号 ===== */
+/* 纵向 flex：过滤栏/说明占自然高度，表格吃剩余空间内部滚动，不再被窗口底边截断 */
+.signal-pane {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+
+.signal-table-wrap {
+  flex: 1;
+  min-height: 240px;
+}
+
 .signal-bar {
   display: flex;
   align-items: center;

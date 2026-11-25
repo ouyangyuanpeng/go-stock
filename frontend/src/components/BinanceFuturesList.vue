@@ -57,7 +57,8 @@ function fmtPrice(v: any): string {
   const n = num(v)
   if (n >= 1000) return n.toFixed(1)
   if (n >= 1) return n.toFixed(3)
-  return n.toPrecision(4)
+  // 小价格合约（<1）精确到 6 位小数；极小值退回 4 位有效数字避免显示成全零
+  return n !== 0 && Math.abs(n) < 0.0001 ? n.toPrecision(4) : n.toFixed(6)
 }
 
 /** 资金费率（小数）→ 百分比字符串，保留 4 位 */
@@ -227,7 +228,7 @@ const columns = computed(() => [
 </script>
 
 <template>
-  <div style="--wails-draggable:no-drag">
+  <div class="bn-futures-list" style="--wails-draggable:no-drag">
     <n-flex align="center" :size="8" style="margin-bottom: 10px">
       <n-input
         v-model:value="keyword"
@@ -257,7 +258,7 @@ const columns = computed(() => [
       </template>
     </n-alert>
 
-    <n-spin :show="loading" size="small">
+    <n-spin :show="loading" size="small" class="bn-futures-list__body">
       <n-data-table
         :columns="columns"
         :data="filtered"
@@ -265,7 +266,7 @@ const columns = computed(() => [
         :single-line="false"
         size="small"
         striped
-        :max-height="620"
+        flex-height
         :row-props="(row) => ({ style: 'cursor: pointer', onClick: () => openDetail(row) })"
         :row-class-name="(row) => (num(row.priceChangePercent) > 0 ? 'bn-row-up' : num(row.priceChangePercent) < 0 ? 'bn-row-down' : '')"
       />
@@ -302,6 +303,24 @@ const columns = computed(() => [
 </template>
 
 <style scoped>
+.bn-futures-list {
+  height: 100%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.bn-futures-list__body {
+  flex: 1 1 0;
+  min-height: 0;
+}
+.bn-futures-list__body :deep(.n-spin-content) {
+  height: 100%;
+  min-height: 0;
+}
+.bn-futures-list__body :deep(.n-data-table) {
+  height: 100%;
+}
 :deep(.bn-row-up td) {
   background-color: rgba(239, 68, 68, 0.06);
 }

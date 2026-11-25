@@ -10,19 +10,23 @@
 import { computed, onBeforeMount, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   NButton, NCard, NCheckbox, NCheckboxGroup, NDatePicker, NEmpty, NFlex, NIcon, NInput, NModal,
-  NPopconfirm, NScrollbar, NSelect, NSwitch, NTabPane, NTabs, NTag, NText, NTooltip, useMessage,
+  NPopconfirm, NRadio, NRadioGroup, NScrollbar, NSelect, NSwitch, NTabPane, NTabs, NTag, NText, NTooltip, useMessage,
 } from 'naive-ui'
-import { CloseOutline, PulseOutline, StatsChartOutline } from '@vicons/ionicons5'
+import { ChevronDownOutline, CloseOutline, PulseOutline, StatsChartOutline } from '@vicons/ionicons5'
 import { GetStockList, GetConfig, GetVersionInfo, GetBinanceFuturesSymbols, GetBitgetFuturesSymbols, GetOKXTradingOverview, GetOkxInstruments, GetSignalTradePage, ClearSignalTradeRecords } from '../../wailsjs/go/main/App'
 import StockLightweightKlineChart from './StockLightweightKlineChart.vue'
 import MarketSignalScanPanel from './MarketSignalScanPanel.vue'
+import MassZoneScanPanel from './MassZoneScanPanel.vue'
+import MassBacktestPanel from './MassBacktestPanel.vue'
+import { useEdgeTriggerDrag } from './useEdgeTriggerDrag'
 import { BUY_SELL_SCORE_OPTIONS } from './kline/constants'
-import { BUY_SELL_MAX_SCORE } from './kline/calc'
+import { priceDecimalsFor } from './kline/format'
+import { BUY_SELL_MAX_SCORE, BUY_SELL_ROUTES, BUY_SELL_ROUTE_GROUPS } from './kline/calc'
 import { alertSpeechAvailable, primeAlertSpeech, speakAlertText } from './kline/alertSound'
 import { KLINE_MODAL_CONTENT_STYLE, KLINE_MODAL_STYLE, useKlineModalFit } from './kline/useKlineModalFit'
 import {
   SIGNAL_CHANNEL_OPTIONS, SIGNAL_FAMILY_OPTIONS, SIGNAL_INTERVAL_OPTIONS, SIGNAL_POOL_LIMIT,
-  SIGNAL_STATS_PRESETS, SCAN_INTERVAL_OPTIONS, applySignalScanTick, canUseSignalMonitor, formatSignalTime, persistMonitorSettings,
+  SIGNAL_STATS_PRESETS, SCAN_INTERVAL_OPTIONS, applySignalScanTick, canUseSignalMonitor, formatSignalTime, formatSignalTriggerTime, persistMonitorSettings,
   stockMonitor, okxMonitor, okxLiveMonitor, startSignalMonitors,
 } from './kline/signalMonitor'
 
@@ -32,6 +36,8 @@ const visible = ref(false)
 const isCustomBuild = ref(false)
 /** 当前页签：stock=股票监控 / okx=OKX 模拟盘池 / okxLive=OKX 实盘池，三套引擎实例互不影响 */
 const activeTab = ref('stock')
+// 全市场扫描类页签（无监控实例 mon）：买卖点扫描 + MASS 预警扫描 + MASS 策略回测
+const isScanTab = computed(() => activeTab.value === 'marketScan' || activeTab.value === 'massScan' || activeTab.value === 'massBacktest')
 const monitors = { stock: stockMonitor, okx: okxMonitor, okxLive: okxLiveMonitor }
 const mon = computed(() => monitors[activeTab.value])
 /** OKX 双页签（模拟盘池/实盘池）共用的展示判断 */
@@ -53,6 +59,16 @@ const kindOptions = [
   { label: '买点', value: 'buy' },
   { label: '卖点', value: 'sell' },
 ]
+
+/** 把实例的流水筛选回显到输入态控件（初始化/切页签/重置后调用） */
+function echoFilterInputs() {
+  const st = mon.value.state
+  keywordInput.value = st.filter.keyword || ''
+  rangeInput.value = st.filter.start && st.filter.end ? [st.filter.start, st.filter.end] : null
+  kindInput.value = st.filter.kind || ''
+}
+// 初始回显：流水筛选默认预填今天，日期控件不能空着（否则看起来像查全部）
+echoFilterInputs()
 /** 收益统计的自定义区间输入态（毫秒），与快捷区间互斥 */
 const statsRangeInput = ref(null)
 /** K 线弹窗：点击信号行的「K线」按钮时打开，代码已转为东方财富格式 */
@@ -85,9 +101,35 @@ const tradePageSize = ref(20)
 const tradeTotalPages = ref(1)
 const tradeLoading = ref(false)
 
+/** 东八区今天整天（毫秒闭区间）：自动交易流水默认只查今天的 */
+function todayTradeRange() {
+  const label = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Shanghai',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(new Date())
+  const start = Date.parse(`${label}T00:00:00+08:00`)
+  return [start, start + 86400000 - 1]
+}
+/** 交易流水时间范围（毫秒区间），默认今天；用户改过后跨天打开面板不再自动滚动 */
+const tradeRangeInput = ref(todayTradeRange())
+let tradeRangeTouched = false
+
 watch(visible, (v) => {
-  if (v && !isCustomBuild.value) loadTrades()
+  if (v && !isCustomBuild.value) {
+    // 应用跨天常驻后打开面板：默认「今天」区间滚到当前自然日（用户改过筛选则不动）
+    if (!tradeRangeTouched) tradeRangeInput.value = todayTradeRange()
+    loadTrades()
+  }
 })
+
+/** 交易流水时间范围变更：回到第 1 页重查（清空日期=不限，查全部历史） */
+function applyTradeRange() {
+  tradeRangeTouched = true
+  tradePage.value = 1
+  loadTrades()
+}
 
 /** 当前 OKX 页签对应的交易环境（模拟盘池/实盘池各看各的流水） */
 const tradeEnv = () => (activeTab.value === 'okxLive' ? '实盘' : '模拟盘')
@@ -95,8 +137,9 @@ const tradeEnv = () => (activeTab.value === 'okxLive' ? '实盘' : '模拟盘')
 async function loadTrades(opts = {}) {
   tradeLoading.value = true
   try {
+    const [rs, re] = Array.isArray(tradeRangeInput.value) ? tradeRangeInput.value : [0, 0]
     const res = await GetSignalTradePage({
-      keyword: '', status: '', env: tradeEnv(), startTime: 0, endTime: 0,
+      keyword: '', status: '', env: tradeEnv(), startTime: rs || 0, endTime: re || 0,
       page: tradePage.value, pageSize: tradePageSize.value,
     })
     const list = res && res.list ? res.list : []
@@ -148,6 +191,27 @@ function tradeTimeText(ms) {
 
 const kltOptions = SIGNAL_INTERVAL_OPTIONS.map((it) => ({ label: it.label, value: it.klt }))
 const scoreOptions = BUY_SELL_SCORE_OPTIONS.map((o) => ({ label: o.label, value: o.value }))
+
+/** 三个区块的折叠状态：true=收起只留标题行（点击标题行切换，应用会话内记忆） */
+const collapseStats = ref(false)
+const collapseSignals = ref(false)
+const collapseTrades = ref(false)
+
+/**
+ * 买卖点路由下拉（按 5 组分组展示，值为 routeId）：
+ * 标签展示买/卖两个方向的事件名，双向同标签的（如放量）只显示一次
+ */
+const buySellRouteOptions = BUY_SELL_ROUTE_GROUPS.map((label, gi) => ({
+  type: 'group',
+  label,
+  key: `bs-route-g${gi}`,
+  children: BUY_SELL_ROUTES
+    .filter((r) => r.group === gi)
+    .map((r) => ({
+      label: r.buy === r.sell ? r.buy : `${r.buy} / ${r.sell}`,
+      value: r.id,
+    })),
+}))
 
 /** 未读角标：三套监控的未读求和；面板打开时全部清零 */
 const unread = computed(() => stockMonitor.state.newCount + okxMonitor.state.newCount + okxLiveMonitor.state.newCount)
@@ -242,6 +306,29 @@ function onStatsDateRange(range) {
 }
 
 /**
+ * 触发条拖拽：按住左键可任意拖动，拖离边缘变悬浮圆球，松手靠近左/右边缘
+ * 吸附并恢复贴边竖条原型；位置持久化，重启恢复。
+ * defaultTopRatio/Offset 还原原 CSS 的 top: calc(50% + 130px)。
+ */
+const {
+  floating: triggerFloating,
+  dragging: triggerDragging,
+  moved: triggerMoved,
+  side: triggerSide,
+  style: triggerStyle,
+  onPointerDown: onTriggerPointerDown,
+} = useEdgeTriggerDrag({ storageKey: 'go-stock.trigger.signal', defaultSide: 'right', defaultTopRatio: 0.5, defaultTopOffset: 130 })
+
+/** 拖动结束后的 click 抑制：真实拖动不触发面板开关 */
+function onTriggerClick() {
+  if (triggerMoved.value) {
+    triggerMoved.value = false
+    return
+  }
+  togglePanel()
+}
+
+/**
  * 打开/关闭面板。打开前实时校验 VIP（后端同步本地解密，微秒级，不影响打开速度），
  * 权限不足时提示并保持关闭，避免用户进了面板才发现用不了。
  */
@@ -303,11 +390,13 @@ function onKindFilterChange(v) {
   applyFilter()
 }
 
+/** 重置筛选：回到默认（关键词清空、区间回到今天、方向不限）并重查；输入态按实例新筛选回显 */
 function resetFilter() {
+  mon.value.resetSignalFilter()
+  const f = mon.value.state.filter
   keywordInput.value = ''
-  rangeInput.value = null
+  rangeInput.value = f.start && f.end ? [f.start, f.end] : null
   kindInput.value = ''
-  mon.value.setSignalFilter({ keyword: '', start: null, end: null, kind: '' })
 }
 
 /** 信号流水滚动分页：距底部 40px 内触发加载下一页（loadMoreSignals 内部自防抖：查询中/最后一页直接忽略） */
@@ -342,12 +431,10 @@ function onStatsScroll(e) {
 
 // 切页签：筛选输入态跟随目标实例回显，并刷新其流水
 watch(activeTab, () => {
-  // 全市场扫描页签独立于监控实例（无 mon 状态），切换时不动监控
-  if (activeTab.value === 'marketScan') return
+  // 全市场扫描类页签独立于监控实例（无 mon 状态），切换时不动监控
+  if (isScanTab.value) return
+  echoFilterInputs()
   const st = mon.value.state
-  keywordInput.value = st.filter.keyword || ''
-  rangeInput.value = st.filter.start && st.filter.end ? [st.filter.start, st.filter.end] : null
-  kindInput.value = st.filter.kind || ''
   const r = st.statsRange
   statsRangeInput.value = r.days === 0 && r.start && r.end ? [r.start, r.end] : null
   mon.value.querySignals({ resetPage: true })
@@ -363,13 +450,13 @@ watch(
   () => [
     stockMonitor.state.enabled, stockMonitor.state.klt, stockMonitor.state.minScore, stockMonitor.state.families,
     stockMonitor.state.channels, stockMonitor.state.sound, stockMonitor.state.voice, stockMonitor.state.pool.length,
-    stockMonitor.state.scanIntervalSec,
+    stockMonitor.state.scanIntervalSec, stockMonitor.state.buySellRoutes, stockMonitor.state.buySellCombMode,
     okxMonitor.state.enabled, okxMonitor.state.klt, okxMonitor.state.minScore, okxMonitor.state.families,
     okxMonitor.state.channels, okxMonitor.state.sound, okxMonitor.state.voice, okxMonitor.state.pool.length,
-    okxMonitor.state.scanIntervalSec,
+    okxMonitor.state.scanIntervalSec, okxMonitor.state.buySellRoutes, okxMonitor.state.buySellCombMode,
     okxLiveMonitor.state.enabled, okxLiveMonitor.state.klt, okxLiveMonitor.state.minScore, okxLiveMonitor.state.families,
     okxLiveMonitor.state.channels, okxLiveMonitor.state.sound, okxLiveMonitor.state.voice, okxLiveMonitor.state.pool.length,
-    okxLiveMonitor.state.scanIntervalSec,
+    okxLiveMonitor.state.scanIntervalSec, okxLiveMonitor.state.buySellRoutes, okxLiveMonitor.state.buySellCombMode,
   ],
   () => persistMonitorSettings(),
   { deep: true },
@@ -379,6 +466,13 @@ watch(
 // 定制版本无 OKX 双池，只处理股票监控实例
 watch(visible, (v) => {
   if (v) {
+    // 跨天常驻后打开面板：未改过筛选时把默认「今天」区间滚到当前自然日并重查（改过则不动）
+    const refreshed = [
+      stockMonitor.refreshDefaultFilter(),
+      okxMonitor.refreshDefaultFilter(),
+      okxLiveMonitor.refreshDefaultFilter(),
+    ]
+    if (refreshed.some(Boolean)) echoFilterInputs()
     stockMonitor.state.newCount = 0
     stockMonitor.loadSignalStats()
     if (!isCustomBuild.value) {
@@ -389,8 +483,8 @@ watch(visible, (v) => {
     }
     return
   }
-  // 关闭时刷新当前页签回第 1 页；全市场扫描页签无监控实例，跳过
-  if (activeTab.value !== 'marketScan') mon.value.querySignals({ resetPage: true })
+  // 关闭时刷新当前页签回第 1 页；全市场扫描类页签无监控实例，跳过
+  if (!isScanTab.value) mon.value.querySignals({ resetPage: true })
 })
 
 // 面板开着时新信号已直接并入列表，不必再累计未读角标
@@ -612,9 +706,16 @@ onBeforeUnmount(() => {
 <template>
   <div
     class="edge-trigger"
-    :class="{ 'edge-trigger-on': activeCount > 0 }"
-    :title="activeCount > 0 ? `信号监控中（${activeCount} 只）` : '买卖点信号监控'"
-    @click="togglePanel"
+    :class="[{
+      'edge-trigger-on': activeCount > 0,
+      'edge-trigger-floating': triggerFloating,
+      'edge-trigger-dragging': triggerDragging,
+      'edge-trigger-dock-left': !triggerFloating && triggerSide === 'left',
+    }]"
+    :style="triggerStyle"
+    :title="activeCount > 0 ? `信号监控中（${activeCount} 只）` : '买卖点信号监控（按住可拖动）'"
+    @pointerdown="onTriggerPointerDown"
+    @click="onTriggerClick"
   >
     <div class="edge-trigger-inner">
       <NIcon :component="PulseOutline" size="18" />
@@ -636,8 +737,8 @@ onBeforeUnmount(() => {
           <div class="panel-header">
             <span class="panel-title">后台买卖点信号监控</span>
             <div class="panel-actions">
-              <!-- 全市场扫描页签无监控实例（mon），「立即扫描」仅对三套监控页签显示 -->
-              <NButton v-if="activeTab !== 'marketScan'" size="small" quaternary :loading="mon.state.running" @click="scanNow">立即扫描</NButton>
+              <!-- 全市场扫描类页签无监控实例（mon），「立即扫描」仅对三套监控页签显示 -->
+              <NButton v-if="!isScanTab" size="small" quaternary :loading="mon.state.running" @click="scanNow">立即扫描</NButton>
               <NButton size="small" quaternary circle title="关闭" @click="closePanel">
                 <template #icon>
                   <NIcon :component="CloseOutline" />
@@ -655,12 +756,16 @@ onBeforeUnmount(() => {
             <NTabPane v-if="!isCustomBuild" name="okx" tab="OKX 模拟盘池" />
             <NTabPane v-if="!isCustomBuild" name="okxLive" tab="OKX 实盘池" />
             <NTabPane name="marketScan" tab="全市场扫描" />
+            <NTabPane name="massScan" tab="MASS预警扫描" />
+            <!-- 隐藏 MASS 策略回测入口（组件保留，需要时恢复此行即可）：<NTabPane name="massBacktest" tab="MASS策略回测" /> -->
           </NTabs>
         </div>
 
         <NScrollbar class="panel-body">
-          <!-- 全市场扫描页签：独立组件，不依赖上面三套监控实例 -->
+          <!-- 全市场扫描类页签：独立组件，不依赖上面三套监控实例 -->
           <MarketSignalScanPanel v-if="activeTab === 'marketScan'" />
+          <MassZoneScanPanel v-else-if="activeTab === 'massScan'" />
+          <MassBacktestPanel v-else-if="activeTab === 'massBacktest'" />
           <template v-else>
           <div class="section">
             <NFlex justify="space-between" align="center">
@@ -753,7 +858,8 @@ onBeforeUnmount(() => {
               </div>
               <div class="field">
                 <NText depth="3" style="font-size: 12px;">灵敏度</NText>
-                <NSelect v-model:value="mon.state.minScore" :options="scoreOptions" :z-index="10002" style="width: 100%;" />
+                <!-- 任一/全部组合模式下算法内部绕过分数门槛，灵敏度选择器禁用避免误导 -->
+                <NSelect v-model:value="mon.state.minScore" :options="scoreOptions" :disabled="mon.state.buySellCombMode !== 'score'" :z-index="10002" style="width: 100%;" />
               </div>
               <div class="field">
                 <NText depth="3" style="font-size: 12px;">扫描周期</NText>
@@ -771,6 +877,37 @@ onBeforeUnmount(() => {
                 <NCheckbox v-for="o in SIGNAL_FAMILY_OPTIONS" :key="o.value" :value="o.value" :label="o.label" />
               </NFlex>
             </NCheckboxGroup>
+            <!-- 买卖点指标组合：勾选 buysell 族后出现；三套实例各自独立配置与持久化 -->
+            <template v-if="mon.state.families.includes('buysell')">
+              <div class="field" style="margin-top: 8px;">
+                <NText depth="3" style="font-size: 12px;">买卖点指标组合（留空 = 全部 15 路）</NText>
+                <NSelect
+                  :value="mon.state.buySellRoutes || []"
+                  multiple
+                  clearable
+                  :options="buySellRouteOptions"
+                  :z-index="10002"
+                  :max-tag-count="6"
+                  placeholder="留空 = 全部 15 路指标"
+                  style="width: 100%;"
+                  @update:value="(v) => (mon.state.buySellRoutes = v && v.length ? v : null)"
+                />
+              </div>
+              <div class="field" style="margin-top: 4px;">
+                <NText depth="3" style="font-size: 12px;">组合模式</NText>
+                <NRadioGroup v-model:value="mon.state.buySellCombMode" size="small">
+                  <NFlex :size="14">
+                    <NRadio value="score">共振分数≥门槛</NRadio>
+                    <NRadio value="any">任一路命中</NRadio>
+                    <NRadio value="all">全部命中（同窗）</NRadio>
+                  </NFlex>
+                </NRadioGroup>
+                <NText depth="3" style="font-size: 12px;">
+                  任一/全部模式下灵敏度门槛不参与判定；「全部命中」需所选指标在共振窗口内齐备，选得越多信号越稀疏。
+                  自动交易端（OKX）对任一/全部模式放行分数门槛，按你勾选的指标组合直接执行
+                </NText>
+              </div>
+            </template>
             <NText depth="3" style="font-size: 12px;">
               默认周期对所有票生效；监控池里可给单只票勾选多个周期，各自独立出信号
             </NText>
@@ -809,7 +946,14 @@ onBeforeUnmount(() => {
 
           <div class="section">
             <NFlex justify="space-between" align="center">
-              <NFlex :size="6" align="center">
+              <NFlex
+                :size="6"
+                align="center"
+                class="section-toggle"
+                :class="{ collapsed: collapseStats }"
+                @click="collapseStats = !collapseStats"
+              >
+                <NIcon :component="ChevronDownOutline" :size="14" />
                 <NText strong>信号收益统计</NText>
                 <NTooltip trigger="hover" :z-index="10002" style="max-width: 320px">
                   <template #trigger>
@@ -825,6 +969,7 @@ onBeforeUnmount(() => {
               <NText depth="3" style="font-size: 12px;">K线时间 {{ statsRangeText }}</NText>
             </NFlex>
 
+            <div v-show="!collapseStats">
             <NFlex :size="6" align="center" style="margin-top: 6px;">
               <NButton
                 v-for="p in SIGNAL_STATS_PRESETS"
@@ -898,11 +1043,21 @@ onBeforeUnmount(() => {
               </div>
             </div>
             <NText v-else depth="3" style="font-size: 12px;">该区间内暂无买卖点配对成交</NText>
+            </div>
           </div>
 
           <div class="section">
             <NFlex justify="space-between" align="center">
-              <NText strong>信号流水</NText>
+              <NFlex
+                :size="6"
+                align="center"
+                class="section-toggle"
+                :class="{ collapsed: collapseSignals }"
+                @click="collapseSignals = !collapseSignals"
+              >
+                <NIcon :component="ChevronDownOutline" :size="14" />
+                <NText strong>信号流水</NText>
+              </NFlex>
               <NFlex :size="6" align="center">
                 <NText depth="3" style="font-size: 12px;">共 {{ mon.state.total }} 条</NText>
                 <NPopconfirm v-if="mon.state.total" :z-index="10002" @positive-click="mon.clearSignals">
@@ -914,6 +1069,7 @@ onBeforeUnmount(() => {
               </NFlex>
             </NFlex>
 
+            <div v-show="!collapseSignals">
             <!-- 查询条件：关键词匹配代码/名称，时间区间按命中时刻筛，方向筛买卖点，三者同排 -->
             <div class="filter-row">
               <NFlex :size="6" align="center" :wrap="false">
@@ -967,11 +1123,17 @@ onBeforeUnmount(() => {
                     <NText depth="3" style="font-size: 12px;">{{ kltLabel(s.klt) }}</NText>
                   </NFlex>
                   <NFlex :size="6" align="center" class="signal-meta">
-                    <NText depth="3" style="font-size: 12px;">
-                      {{ formatSignalTime(s.time) }}
-                      <span v-if="s.price != null"> · {{ s.price.toFixed(2) }}</span>
-                      <span v-if="s.score != null"> · {{ Math.round((s.score / BUY_SELL_MAX_SCORE) * 100) }}%</span>
-                    </NText>
+                    <NTooltip trigger="hover" :z-index="10002">
+                      <template #trigger>
+                        <NText depth="3" style="font-size: 12px;">
+                          {{ formatSignalTriggerTime(s.at) || formatSignalTime(s.time) }}
+                          <span v-if="s.price != null"> · {{ s.price.toFixed(priceDecimalsFor(s.price)) }}</span>
+                          <span v-if="s.score != null"> · {{ Math.round((s.score / BUY_SELL_MAX_SCORE) * 100) }}%</span>
+                        </NText>
+                      </template>
+                      触发时间：{{ formatSignalTriggerTime(s.at) || '—' }}
+                      <br>信号K线：{{ formatSignalTime(s.time) }}
+                    </NTooltip>
                     <NButton
                       size="tiny"
                       quaternary
@@ -991,11 +1153,19 @@ onBeforeUnmount(() => {
                 <span v-else>上滑加载更多（{{ mon.state.signals.length }}/{{ mon.state.total }}）</span>
               </div>
             </div>
+            </div>
           </div>
 
           <div v-if="isOkxTab" class="section">
             <NFlex justify="space-between" align="center">
-              <NFlex :size="6" align="center">
+              <NFlex
+                :size="6"
+                align="center"
+                class="section-toggle"
+                :class="{ collapsed: collapseTrades }"
+                @click="collapseTrades = !collapseTrades"
+              >
+                <NIcon :component="ChevronDownOutline" :size="14" />
                 <NText strong>OKX 自动交易</NText>
                 <NTag size="tiny" :bordered="false" :type="tradeSimOn ? 'info' : 'default'">
                   模拟盘 · {{ tradeSimOn ? '启用' : '暂停' }}
@@ -1015,6 +1185,20 @@ onBeforeUnmount(() => {
                 </NPopconfirm>
               </NFlex>
             </NFlex>
+            <div v-show="!collapseTrades">
+            <!-- 时间范围查询：与信号流水同款 datetimerange，默认预填今天，清空=查全部历史 -->
+            <div class="filter-row">
+              <NDatePicker
+                v-model:value="tradeRangeInput"
+                type="datetimerange"
+                size="small"
+                format="yyyy-MM-dd HH:mm"
+                :actions="['clear', 'confirm']"
+                :to="'.monitor-drawer'"
+                style="flex: 1; min-width: 0;"
+                @update:value="applyTradeRange"
+              />
+            </div>
             <NText depth="3" style="font-size: 12px; display: block; margin-top: 2px;">
               信号只在来源池对应的环境下单：模拟盘池 → 模拟盘、实盘池 → 实盘（各受设置页对应开关约束，可同时启用或各自暂停）；
               同一合约放进两池时，同一信号两个环境各下一笔、流水分别标注环境。
@@ -1029,7 +1213,7 @@ onBeforeUnmount(() => {
             />
             <div v-else class="signal-scroll" @scroll.passive="onTradeScroll">
               <div class="signal-list">
-                <div v-for="t in tradeList" :key="t.id" class="signal-row">
+                <div v-for="t in tradeList" :key="t.id" class="signal-row trade-row">
                 <NFlex :size="6" align="center">
                   <NTag size="tiny" :bordered="false" :type="t.side === 'buy' ? 'error' : 'success'">
                     {{ t.side === 'buy' ? '买入' : '卖出' }}
@@ -1067,6 +1251,7 @@ onBeforeUnmount(() => {
                 <span v-else-if="tradeList.length >= tradeTotal">已到底 · 共 {{ tradeTotal }} 条</span>
                 <span v-else>上滑加载更多（{{ tradeList.length }}/{{ tradeTotal }}）</span>
               </div>
+            </div>
             </div>
           </div>
           </template>
@@ -1115,12 +1300,53 @@ onBeforeUnmount(() => {
   justify-content: center;
   box-shadow: -2px 0 12px rgba(31, 95, 122, 0.4);
   transition: width 0.2s ease, box-shadow 0.2s ease;
+  user-select: none;
+  touch-action: none;
 }
 .edge-trigger-on {
   box-shadow: -4px 0 18px rgba(248, 113, 113, 0.75);
 }
 .edge-trigger:hover {
   width: 40px;
+}
+/* 悬浮圆球形态：拖离左右边缘后的独立小图标 */
+.edge-trigger-floating {
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  box-shadow: 0 4px 14px rgba(31, 95, 122, 0.45);
+}
+.edge-trigger-floating:hover {
+  width: 48px;
+  box-shadow: 0 6px 18px rgba(31, 95, 122, 0.55);
+}
+.edge-trigger-floating.edge-trigger-on {
+  box-shadow: 0 4px 16px rgba(248, 113, 113, 0.75);
+}
+.edge-trigger-floating .edge-trigger-text {
+  display: none;
+}
+.edge-trigger-floating .edge-trigger-badge {
+  top: 2px;
+  left: auto;
+  right: 2px;
+}
+/* 贴左边缘：圆角与阴影镜像（贴右为默认样式） */
+.edge-trigger-dock-left {
+  border-radius: 0 12px 12px 0;
+  box-shadow: 2px 0 12px rgba(31, 95, 122, 0.4);
+}
+.edge-trigger-dock-left:hover {
+  box-shadow: 2px 0 16px rgba(31, 95, 122, 0.5);
+}
+.edge-trigger-dock-left.edge-trigger-on {
+  box-shadow: 4px 0 18px rgba(248, 113, 113, 0.75);
+}
+/* 拖动中：禁过渡跟手 + 抓取光标 */
+.edge-trigger-dragging {
+  transition: none;
+  opacity: 0.9;
+  cursor: grabbing;
 }
 .edge-trigger-inner {
   position: relative;
@@ -1184,7 +1410,7 @@ onBeforeUnmount(() => {
   top: 0;
   right: 0;
   bottom: 0;
-  width: 42vw;
+  width: 60vw;
   min-width: 380px;
   max-width: calc(100vw - 48px);
   background: var(--n-color-modal);
@@ -1359,8 +1585,33 @@ onBeforeUnmount(() => {
   flex: none;
   white-space: nowrap;
 }
+/* 自动交易流水行：改为上下两行布局——第一行标签+名称可换行，第二行数量/时间/错误信息允许折行，
+   防止长合约名/订单号/错误信息横向撑破列表容器（信号流水行仍是左右布局不受影响） */
+.trade-row {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 2px;
+}
+.trade-row .signal-meta {
+  white-space: normal;
+  word-break: break-all;
+  max-width: 100%;
+}
 .filter-row {
   margin-top: 8px;
+}
+
+/* 可折叠区块标题行：点击切换收起/展开；箭头收起时旋转指向右侧 */
+.section-toggle {
+  cursor: pointer;
+  user-select: none;
+}
+.section-toggle .n-icon {
+  transition: transform 0.2s;
+  opacity: 0.6;
+}
+.section-toggle.collapsed .n-icon {
+  transform: rotate(-90deg);
 }
 
 .pager {

@@ -1588,6 +1588,43 @@ export namespace data {
 	        this.ts = source["ts"];
 	    }
 	}
+	export class BloombergNewsItem {
+	    title: string;
+	    description: string;
+	    url: string;
+	    // Go type: time
+	    publishedAt: any;
+	
+	    static createFrom(source: any = {}) {
+	        return new BloombergNewsItem(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.title = source["title"];
+	        this.description = source["description"];
+	        this.url = source["url"];
+	        this.publishedAt = this.convertValues(source["publishedAt"], null);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
 	export class ChangeRankItem {
 	    name: string;
 	    code?: string;
@@ -3074,6 +3111,7 @@ export namespace data {
 	}
 	export class MarketSignalScanRequest {
 	    markets: string[];
+	    boards: string[];
 	    klt: string;
 	    minScore: number;
 	    recentDays: number;
@@ -3085,9 +3123,104 @@ export namespace data {
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.markets = source["markets"];
+	        this.boards = source["boards"];
 	        this.klt = source["klt"];
 	        this.minScore = source["minScore"];
 	        this.recentDays = source["recentDays"];
+	    }
+	}
+	export class MassBacktestProgress {
+	    running: boolean;
+	    total: number;
+	    scanned: number;
+	    events: number;
+	    current: string;
+	    startedAt: number;
+	    finishedAt: number;
+	    error: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new MassBacktestProgress(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.running = source["running"];
+	        this.total = source["total"];
+	        this.scanned = source["scanned"];
+	        this.events = source["events"];
+	        this.current = source["current"];
+	        this.startedAt = source["startedAt"];
+	        this.finishedAt = source["finishedAt"];
+	        this.error = source["error"];
+	    }
+	}
+	export class MassBacktestRequest {
+	    markets: string[];
+	    boards: string[];
+	    lookbackBars: number;
+	    sampleLimit: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new MassBacktestRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.markets = source["markets"];
+	        this.boards = source["boards"];
+	        this.lookbackBars = source["lookbackBars"];
+	        this.sampleLimit = source["sampleLimit"];
+	    }
+	}
+	export class MassZoneScanProgress {
+	    running: boolean;
+	    total: number;
+	    scanned: number;
+	    hits: number;
+	    current: string;
+	    startedAt: number;
+	    finishedAt: number;
+	    error: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new MassZoneScanProgress(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.running = source["running"];
+	        this.total = source["total"];
+	        this.scanned = source["scanned"];
+	        this.hits = source["hits"];
+	        this.current = source["current"];
+	        this.startedAt = source["startedAt"];
+	        this.finishedAt = source["finishedAt"];
+	        this.error = source["error"];
+	    }
+	}
+	export class MassZoneScanRequest {
+	    markets: string[];
+	    boards: string[];
+	    klt: string;
+	    minTrendScore: number;
+	    trendChecks: string[];
+	    minZoneBars: number;
+	    maxZoneBars: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new MassZoneScanRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.markets = source["markets"];
+	        this.boards = source["boards"];
+	        this.klt = source["klt"];
+	        this.minTrendScore = source["minTrendScore"];
+	        this.trendChecks = source["trendChecks"];
+	        this.minZoneBars = source["minZoneBars"];
+	        this.maxZoneBars = source["maxZoneBars"];
 	    }
 	}
 	export class OKXAccountConfig {
@@ -3568,6 +3701,7 @@ export namespace data {
 	    DeletedAt: any;
 	    tushareToken: string;
 	    localPushEnable: boolean;
+	    tdxUnusualNotify: boolean;
 	    dingPushEnable: boolean;
 	    dingRobot: string;
 	    feishuPushEnable: boolean;
@@ -3676,6 +3810,7 @@ export namespace data {
 	        this.DeletedAt = this.convertValues(source["DeletedAt"], null);
 	        this.tushareToken = source["tushareToken"];
 	        this.localPushEnable = source["localPushEnable"];
+	        this.tdxUnusualNotify = source["tdxUnusualNotify"];
 	        this.dingPushEnable = source["dingPushEnable"];
 	        this.dingRobot = source["dingRobot"];
 	        this.feishuPushEnable = source["feishuPushEnable"];
@@ -3867,6 +4002,26 @@ export namespace data {
 		    }
 		    return a;
 		}
+	}
+	export class StockBoardInfo {
+	    code: string;
+	    secuCode: string;
+	    name: string;
+	    industry: string;
+	    concepts: string[];
+	
+	    static createFrom(source: any = {}) {
+	        return new StockBoardInfo(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.code = source["code"];
+	        this.secuCode = source["secuCode"];
+	        this.name = source["name"];
+	        this.industry = source["industry"];
+	        this.concepts = source["concepts"];
+	    }
 	}
 	export class StockChangeItem {
 	    time: string;
@@ -7018,6 +7173,7 @@ export namespace models {
 	    name: string;
 	    price?: number;
 	    score?: number;
+	    scoreMode: string;
 	    detail: string;
 	    at: number;
 	    envs: string;
@@ -7039,6 +7195,7 @@ export namespace models {
 	        this.name = source["name"];
 	        this.price = source["price"];
 	        this.score = source["score"];
+	        this.scoreMode = source["scoreMode"];
 	        this.detail = source["detail"];
 	        this.at = source["at"];
 	        this.envs = source["envs"];
@@ -7578,6 +7735,38 @@ export namespace models {
 	        this.concept = source["concept"];
 	        this.page = source["page"];
 	        this.pageSize = source["pageSize"];
+	    }
+	}
+	export class StockHolderNumRespResult {
+	    SECURITY_CODE: string;
+	    END_DATE: string;
+	    HOLDER_TOTAL_NUM: number;
+	    TOTAL_NUM_RATIO: number;
+	    AVG_FREE_SHARES: number;
+	    AVG_FREESHARES_RATIO: number;
+	    HOLD_FOCUS: string;
+	    PRICE: number;
+	    AVG_HOLD_AMT: number;
+	    HOLD_RATIO_TOTAL: number;
+	    FREEHOLD_RATIO_TOTAL: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new StockHolderNumRespResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.SECURITY_CODE = source["SECURITY_CODE"];
+	        this.END_DATE = source["END_DATE"];
+	        this.HOLDER_TOTAL_NUM = source["HOLDER_TOTAL_NUM"];
+	        this.TOTAL_NUM_RATIO = source["TOTAL_NUM_RATIO"];
+	        this.AVG_FREE_SHARES = source["AVG_FREE_SHARES"];
+	        this.AVG_FREESHARES_RATIO = source["AVG_FREESHARES_RATIO"];
+	        this.HOLD_FOCUS = source["HOLD_FOCUS"];
+	        this.PRICE = source["PRICE"];
+	        this.AVG_HOLD_AMT = source["AVG_HOLD_AMT"];
+	        this.HOLD_RATIO_TOTAL = source["HOLD_RATIO_TOTAL"];
+	        this.FREEHOLD_RATIO_TOTAL = source["FREEHOLD_RATIO_TOTAL"];
 	    }
 	}
 	export class StockInfo {

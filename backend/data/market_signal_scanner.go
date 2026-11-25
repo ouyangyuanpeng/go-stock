@@ -67,6 +67,7 @@ func marketScanLimit(klt string) int {
 // MarketSignalScanRequest 全市场扫描请求
 type MarketSignalScanRequest struct {
 	Markets    []string `json:"markets"`    // 市场范围：SH/SZ/BJ 任意组合；空=全部
+	Boards     []string `json:"boards"`     // 板块细分：main/gem/star/bj 任意组合；空=全部
 	Klt        string   `json:"klt"`        // 周期（101=日K，5/15/30/60=分时…）
 	MinScore   int      `json:"minScore"`   // 灵敏度档：4=灵敏 6=标准 7=严格（与前端 BUY_SELL_SCORE_OPTIONS 一致）
 	RecentDays int      `json:"recentDays"` // 只保留最近 N 个交易日内的信号
@@ -95,7 +96,7 @@ type MarketSignalHit struct {
 // MarketSignalScanProgress 扫描进度快照
 type MarketSignalScanProgress struct {
 	Running    bool   `json:"running"`
-	Total      int    `json:"total"`      // 本轮计划扫描的股票数
+	Total      int    `json:"total"`     // 本轮计划扫描的股票数
 	Scanned    int    `json:"scanned"`   // 已扫描数
 	Hits       int    `json:"hits"`      // 命中信号数
 	Current    string `json:"current"`   // 当前正在扫描的股票（名称+代码）
@@ -197,8 +198,23 @@ func (s *marketSignalScanner) run(ctx context.Context, req MarketSignalScanReque
 			want[m] = true
 		}
 	}
+	// 板块细分过滤（主板/创业板/科创板/北交所，空=全部）
+	boards := map[string]bool{}
+	for _, b := range req.Boards {
+		b = strings.ToLower(strings.TrimSpace(b))
+		if b == "main" || b == "gem" || b == "star" || b == "bj" {
+			boards[b] = true
+		}
+	}
 	var stocks []TdxStockBasic
 	for _, it := range *list {
+		// 剔除基金 ETF/LOF、债券等非个股标的，只扫描 A 股个股
+		if !isAShareStock(it) {
+			continue
+		}
+		if len(boards) > 0 && !boards[boardOf(it)] {
+			continue
+		}
 		if len(want) == 0 || want[it.Market] {
 			stocks = append(stocks, it)
 		}
@@ -289,6 +305,9 @@ func (s *marketSignalScanner) scanOne(ctx context.Context, st TdxStockBasic, klt
 	lows := make([]float64, n)
 	closes := make([]float64, n)
 	vols := make([]float64, n)
+	opens := make([]float64, n)
+	amounts := make([]float64, n)
+	turnovers := make([]float64, n)
 	times := make([]int64, n)
 	dayKeys := make([]string, n)
 	cst := time.FixedZone("CST", 8*3600)
@@ -297,7 +316,11 @@ func (s *marketSignalScanner) scanOne(ctx context.Context, st TdxStockBasic, klt
 		lo, _ := strconv.ParseFloat(row.Low, 64)
 		cl, _ := strconv.ParseFloat(row.Close, 64)
 		vo, _ := strconv.ParseFloat(row.Volume, 64)
+		op, _ := strconv.ParseFloat(row.Open, 64)
+		am, _ := strconv.ParseFloat(row.Amount, 64)
 		highs[i], lows[i], closes[i], vols[i] = hi, lo, cl, vo
+		opens[i], amounts[i] = op, am
+		turnovers[i] = parsePercent(row.TurnoverRate)
 		dayKeys[i] = row.Day
 		if t, err := time.ParseInLocation("2006-01-02 15:04", row.Day, cst); err == nil {
 			times[i] = t.Unix()
@@ -307,10 +330,13 @@ func (s *marketSignalScanner) scanOne(ctx context.Context, st TdxStockBasic, klt
 	}
 
 	opts := &BuySellPointsOptions{
-		MinScore:   float64(req.MinScore),
-		MinGroups:  minGroups,
-		DayKeys:    dayKeys,
-		Intraday:   intraday,
+		MinScore:      float64(req.MinScore),
+		MinGroups:     minGroups,
+		DayKeys:       dayKeys,
+		Intraday:      intraday,
+		Opens:         opens,
+		Amounts:       amounts,
+		TurnoverRates: turnovers,
 	}
 	buys, sells := BuySellPointsValues(highs, lows, closes, vols, opts)
 

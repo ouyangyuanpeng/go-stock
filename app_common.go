@@ -93,6 +93,11 @@ func (a *App) LongTigerRank(date string) *[]models.LongTigerRankData {
 	return data.NewMarketNewsApi().LongTiger(date)
 }
 
+// GetBloombergMarketNews fetches Bloomberg's market news RSS on demand.
+func (a *App) GetBloombergMarketNews() ([]data.BloombergNewsItem, error) {
+	return data.NewBloombergNewsAPI().GetMarketNews()
+}
+
 // GetLhbSeatDetail 查询个股某交易日龙虎榜买5卖5席位明细（游资/机构买卖数据）
 func (a *App) GetLhbSeatDetail(stockCode, date string) *models.LhbSeatDetailData {
 	return data.NewLhbSeatApi().GetLhbSeatDetail(stockCode, date)
@@ -801,6 +806,12 @@ func (a *App) GetAllConcepts() []string {
 		return []string{}
 	}
 	return concepts
+}
+
+// GetStockBoardInfoList 全量返回股票所属行业/概念映射（本地 all_stock_info 表），
+// 供前端信号列表/全市场扫描按所属板块、概念做纯前端过滤，无需改动扫描算法。
+func (a *App) GetStockBoardInfoList() []data.StockBoardInfo {
+	return data.NewStockDataApi().GetStockBoardInfoList()
 }
 
 func (a *App) GetStockRealTimePrice(stockCode string) map[string]any {

@@ -4,6 +4,7 @@ import { EventsEmit } from '../../wailsjs/runtime'
 import {
   CandlestickSeries,
   createChart,
+  createSeriesMarkers,
   HistogramSeries,
   LineSeries,
   LineStyle,
@@ -23,9 +24,11 @@ import {
   trixSlopeValues, temaSlopeValues, temaSlopeBundle,
   tdSequentialValues, bbiValues, limitPriceLines, weisWaveValues, divergenceValues, limitBandEvidence,
   buySellPointsValues, temaTurnPointsValues,
+  biasValues, candlePatternsValues, rsValues,
 } from './kline/calc'
 import { makeToggle } from './kline/indicators/toggle'
-import { parseNumStr, formatPrice2, formatVolumeCn, formatAmountCn, formatPctField, formatSigned2 } from './kline/format'
+import { reversalSignals } from './kline/reversal'
+import { parseNumStr, formatPrice2, formatVolumeCn, formatAmountCn, formatPctField, formatSigned2, priceDecimalsFor } from './kline/format'
 import { createMeasurePrimitive } from './kline/measurePrimitive'
 import { createWavePrimitive } from './kline/wavePrimitive'
 import { createVolumeProfilePrimitive, POC_COLOR } from './kline/volumeProfilePrimitive'
@@ -34,8 +37,10 @@ import { createDivergencePrimitive } from './kline/divergencePrimitive'
 import { createBuySellPrimitive } from './kline/buySellPrimitive'
 import { createTemaTurnPrimitive } from './kline/temaTurnPrimitive'
 import { createMassZonePrimitive, massAdaptiveThresholds } from './kline/massZonePrimitive'
+import { createSmiZonePrimitive } from './kline/smiZonePrimitive'
 import { createDrawingHost, DRAWING_TOOLS } from './kline/drawingManagerHost'
 import { extractOHLCV } from './kline/bars'
+import { resolveStockName } from './kline/stockName'
 import {
   alertAudioState, primeAlertAudio, playBuySellAlertTone, playTemaConfirmAlertTone, claimAlertToneOnce,
 } from './kline/alertSound'
@@ -43,6 +48,7 @@ import {
   eastMoneyDayToUnixSeconds, eastMoneyKlineFieldToUnixSeconds, chartTimeToUtcMs,
   formatTickTime, sortKey, toChartTime, mergeKlineRows, mergeRefreshWithLatest,
   extractYmdDatePart, barSecondsForMinuteKlt,
+  formatYmdCompactShanghai, formatYmdHmsCompactShanghai,
 } from './kline/time'
 
 import {
@@ -74,6 +80,8 @@ const emit = defineEmits([
   'update:longStopLossPrice',
   'update:longTakeProfitPrice',
   'update:costPrice',
+  /** 快捷指数切换：payload 为 { code, name }，取消切换时为 null；供宿主页面同步标题 */
+  'quick-index-change',
 ])
 const chartContainerRef = ref(null)
 /** 十字线当前 K 对应的原始行（东财字段） */
@@ -81,28 +89,39 @@ const hoverRawRow = ref(null)
 /** 无十字线时展示：当前数据中时间最新的一根 K 线 */
 const defaultLatestRawRow = ref(null)
 const activeKlt = ref('101')
+// ===== 标的代码状态（供下方 effectiveCode 使用）=====
+// 注意：必须声明在 isEtfCode 等 computed 之前——下方 activeAdjust 初始化时会立即求值这些 computed，
+// 而 computed 内部的 effectiveCode() 会读取这里的 ref，声明在后会触发 TDZ ReferenceError 导致组件空白
+/** props.code 为空时 fallback 到自选列表第一个：resolve 成功后续 loadData 用 internalCode 继续；解析失败则报错 */
+const internalCode = ref('')
+const internalName = ref('')
+let resolvingDefault = false
+// 快捷指数覆盖态：'' 表示未覆盖（跟随 props.code / 自选 fallback）
+const quickIndexKey = ref('')
+const quickIndexCode = ref('')
+const quickIndexName = ref('')
 // 场内 ETF 识别：沪市前缀 50/51/52/53/56/58，深市前缀 15/16；ETF 默认不复权且隐藏复权切换
 const isEtfCode = computed(() => {
-  const digits = String(props.code || '').replace(/[^\d]/g, '')
+  const digits = String(effectiveCode() || '').replace(/[^\d]/g, '')
   if (digits.length < 6) return false
   const prefix = digits.substring(0, 2)
   return ['15', '16', '50', '51', '52', '53', '56', '58'].includes(prefix)
 })
 // 港股识别：.HK 后缀或 HK 前缀；港股默认不复权（与项目约定一致），保留复权切换按钮
 const isHkCode = computed(() => {
-  const c = String(props.code || '').toUpperCase()
+  const c = String(effectiveCode() || '').toUpperCase()
   return c.endsWith('.HK') || c.startsWith('HK')
 })
 // 中证指数识别：.CSI 后缀（如 930599.CSI 中证高端装备制造）；走通达信扩展行情 ExKLine2 + category=62，
 // 协议不支持复权参数；默认不复权（与港股一致），保留复权切换按钮（东财降级源支持复权参数）
 const isCsiIndexCode = computed(() => {
-  const c = String(props.code || '').toUpperCase()
+  const c = String(effectiveCode() || '').toUpperCase()
   return c.endsWith('.CSI')
 })
 // 海外指数识别：100. 前缀（如 100.DJIA 道琼斯/100.SPX 标普500/100.NDX 纳斯达克/100.HSI 恒生）；
 // 走东方财富（secid=100.XXX），指数无复权概念，默认不复权
 const isGlobalIndexCode = computed(() => {
-  const c = String(props.code || '').toUpperCase()
+  const c = String(effectiveCode() || '').toUpperCase()
   if (!c.startsWith('100.')) return false
   const suffix = c.slice(4)
   if (!suffix) return false
@@ -111,13 +130,13 @@ const isGlobalIndexCode = computed(() => {
 })
 // 币安 USDT-M 永续合约识别：bn: 前缀（如 bn:BTCUSDT，后端统一小写 bn:btcusdt）；
 // 属加密合约独立行情体系，无 A 股复权/涨跌停概念
-const isBinanceCode = computed(() => String(props.code || '').toUpperCase().startsWith('BN:'))
+const isBinanceCode = computed(() => String(effectiveCode() || '').toUpperCase().startsWith('BN:'))
 // Bitget 美股永续合约识别：bt: 前缀（如 bt:AAPLUSDT，后端统一小写 bt:aaplusdt）；
 // 同属合约独立行情体系，无 A 股复权/涨跌停概念
-const isBitgetCode = computed(() => String(props.code || '').toUpperCase().startsWith('BT:'))
+const isBitgetCode = computed(() => String(effectiveCode() || '').toUpperCase().startsWith('BT:'))
 // OKX 合约/现货识别：ok: 前缀（如 ok:BTC-USDT-SWAP，后端 ResolveOKXInstId 归一）；
 // 同属加密独立行情体系，无 A 股复权/涨跌停概念
-const isOKXCode = computed(() => String(props.code || '').toUpperCase().startsWith('OK:'))
+const isOKXCode = computed(() => String(effectiveCode() || '').toUpperCase().startsWith('OK:'))
 // 复权类型：qfq=前复权(默认)、hfq=后复权、none=不复权；仅日K及更长周期有效；场内 ETF/港股/中证指数/海外指数/币安合约/美股永续/OKX 默认 none
 const activeAdjust = ref((isEtfCode.value || isHkCode.value || isCsiIndexCode.value || isGlobalIndexCode.value || isBinanceCode.value || isBitgetCode.value || isOKXCode.value) ? 'none' : DEFAULT_ADJUST)
 // 实际传给后端的复权标识：分时周期传空串（走各数据源默认行为），日K类周期传 activeAdjust；币安合约/美股永续/OKX 恒为 none
@@ -160,13 +179,99 @@ function fromEastMoneyCode(emCode) {
   return c.toLowerCase()
 }
 
+/** 应用内部代码转东方财富格式（如 sh000001 → 000001.SH、gb_aapl → AAPL.US），用于 props.code 为空时从自选列表取票 */
+function toEastMoneyCode(internalCode) {
+  if (!internalCode) return ''
+  const c = String(internalCode).trim()
+  if (c.startsWith('sh')) return c.slice(2) + '.SH'
+  if (c.startsWith('sz')) return c.slice(2) + '.SZ'
+  if (c.startsWith('bj')) return c.slice(2) + '.BJ'
+  if (c.startsWith('hk')) return c.slice(2) + '.HK'
+  if (c.startsWith('gb_')) return c.slice(3).toUpperCase() + '.US'
+  if (c.startsWith('us')) return c.slice(2).toUpperCase() + '.US'
+  if (c.startsWith('bn:')) return c.toUpperCase() // 币安合约代码原样
+  return c
+}
+
+// ===== 快捷指数切换：一键切到常用大盘指数，再点一次回到原标的 =====
+const QUICK_INDEXES = [
+  { key: 'sh000001', code: '000001.SH', label: '上证指数' },
+  { key: 'sz399006', code: '399006.SZ', label: '创业板指' },
+  { key: 'sh000680', code: '000680.SH', label: '科创综指' },
+  { key: 'sh000688', code: '000688.SH', label: '科创50' },
+  { key: 'bj899050', code: '899050.BJ', label: '北证50' },
+]
+/** 切换/取消快捷指数：保持当前周期不变，重载数据并重启轮询 */
+async function onQuickIndexSelect(item) {
+  if (quickIndexKey.value === item.key) {
+    quickIndexKey.value = ''
+    quickIndexCode.value = ''
+    quickIndexName.value = ''
+    emit('quick-index-change', null)
+  } else {
+    quickIndexKey.value = item.key
+    quickIndexCode.value = item.code
+    quickIndexName.value = item.label
+    emit('quick-index-change', { code: quickIndexCode.value, name: quickIndexName.value })
+  }
+  hoverRawRow.value = null
+  clearAllMeasure()
+  clearAllWave()
+  await loadData()
+  setupPoll()
+  refreshFollowStatus()
+}
+
+/** 业务层代码：优先快捷指数覆盖，其次 props.code，其次自选列表 fallback 出的 internalCode；用于 guard/缓存 key/请求参数等一切"当前股票代码"场景 */
+function effectiveCode() { return quickIndexCode.value || props.code || internalCode.value }
+function effectiveName() { return quickIndexName.value || props.stockName || internalName.value }
+/** 只传了代码没传名称时，从本地股票库反查名称补全（工具栏展示用） */
+async function maybeResolveStockName() {
+  if (quickIndexName.value || props.stockName || internalName.value) return
+  const code = effectiveCode()
+  if (!code) return
+  const name = await resolveStockName(code)
+  if (name && !quickIndexName.value && !props.stockName && !internalName.value) {
+    internalName.value = name
+  }
+}
+/** 工具栏展示名/代码：跟随当前生效标的（快捷指数覆盖时显示指数名） */
+const displayCode = computed(() => effectiveCode())
+const displayName = computed(() => effectiveName())
+async function resolveFirstFollowedStock() {
+  if (resolvingDefault) return true
+  resolvingDefault = true
+  try {
+    const list = await GetFollowList(0)
+    if (!Array.isArray(list) || !list.length) {
+      errorText.value = '未设置股票代码，且自选列表为空'
+      return false
+    }
+    const first = list[0]
+    const em = toEastMoneyCode(first.StockCode)
+    if (!em) {
+      errorText.value = '自选列表第一条代码无法识别：' + first.StockCode
+      return false
+    }
+    internalCode.value = em
+    internalName.value = first.Name || ''
+    return true
+  } catch (e) {
+    errorText.value = '加载自选列表失败：' + (e?.message || String(e))
+    return false
+  } finally {
+    resolvingDefault = false
+  }
+}
+
 /** 刷新当前股票的关注状态 */
 async function refreshFollowStatus() {
-  if (!props.code) {
+  const code = effectiveCode()
+  if (!code) {
     isFollowed.value = false
     return
   }
-  const internalCode = fromEastMoneyCode(props.code)
+  const internalCode = fromEastMoneyCode(code)
   try {
     const [list, groups] = await Promise.all([GetFollowList(0), GetGroupList()])
     followGroupList.value = groups || []
@@ -187,11 +292,12 @@ async function refreshFollowStatus() {
 /** 下拉选择分组后关注；key='new' 时打开新建分组弹窗 */
 function handleFollowSelect(key) {
   if (key === 'new') {
-    if (!props.code) {
+    const code = effectiveCode()
+    if (!code) {
       message.error('请输入有效股票代码')
       return
     }
-    pendingFollowCode.value = fromEastMoneyCode(props.code)
+    pendingFollowCode.value = fromEastMoneyCode(code)
     addGroupName.value = ''
     addGroupShow.value = true
     return
@@ -226,13 +332,14 @@ function saveAddGroup() {
 
 /** 关注并加入分组（groupId=0 表示不分组） */
 function doFollowStock(groupId) {
-  if (!props.code) {
+  const code = effectiveCode()
+  if (!code) {
     message.error('请输入有效股票代码')
     return
   }
   if (followLoading.value) return
   followLoading.value = true
-  const internalCode = fromEastMoneyCode(props.code)
+  const internalCode = fromEastMoneyCode(code)
   Follow(internalCode).then(result => {
     if (result === '关注成功') {
       isFollowed.value = true
@@ -259,9 +366,10 @@ function doFollowStock(groupId) {
 
 /** 取消关注 */
 function unfollowStock() {
-  if (!props.code || followLoading.value) return
+  const code = effectiveCode()
+  if (!code || followLoading.value) return
   followLoading.value = true
-  const internalCode = fromEastMoneyCode(props.code)
+  const internalCode = fromEastMoneyCode(code)
   UnFollow(internalCode).then(result => {
     message.success(result)
     isFollowed.value = false
@@ -319,6 +427,20 @@ const showTEMASlope = ref(false)
 const showSMI = ref(false)
 const showSignalRatio = ref(false)
 const showSMC = ref(false)
+/** BIAS 乖离率（副图 6/12/24 三线，A股本土经典） */
+const showBias = ref(false)
+/** K线形态识别（主图打点：吞没/锤头/启明星/红三兵等） */
+const showCandlePatterns = ref(false)
+const showFalseBreak = ref(false)
+const showRsiSwing = ref(false)
+const showExhaustion = ref(false)
+const showDoubleReversal = ref(false)
+/** RS 相对强度（个股/基准指数，副图双线） */
+const showRS = ref(false)
+/** 获利盘比例（筹码分布派生副图曲线） */
+const showChipProfit = ref(false)
+/** 多周期共振评分（日K→周线、周K→月线，副图柱） */
+const showMtfScore = ref(false)
 const showChip = ref(false)
 const showVolumeProfile = ref(false)
 /** 神奇九转 TD Sequential 数字标记（primitive） */
@@ -337,7 +459,7 @@ const showWeisWave = ref(false)
 const showBuySell = ref(false)
 /** 出现新的买卖点时播放提示音（默认开；仅「买卖点」开启时生效） */
 const buySellAlertSound = ref(true)
-/** 买卖点共振阈值：4=灵敏 6=标准 7=严格（等权计数制：命中的信号路数需 >= 该值，满分 14） */
+/** 买卖点共振阈值：4=灵敏 6=标准 7=严格（等权计数制：命中的信号路数需 >= 该值，满分 15） */
 const buySellMinScore = ref(6)
 const buySellScoreLabel = computed(
   () => BUY_SELL_SCORE_OPTIONS.find(o => o.value === buySellMinScore.value)?.label || '标准',
@@ -358,8 +480,10 @@ const PERSISTED_INDICATOR_REFS = [
   showHullMA, showAD, showTRIX, showTRIXSlope, showROC, showFractal,
   showCHOP, showElderRay, showChaikinOsc, showVWAPBands, showMassIndex,
   showUlcerIndex, showCoppock, showTEMA, showTEMASlope, showSMI, showSignalRatio, showSMC,
+  showBias, showCandlePatterns, showRS, showChipProfit, showMtfScore,
   showChip, showVolumeProfile, showTDSequential, showBBI, showLimitLines,
   showDivergence, showWeisWave, showBuySell, showTemaTurn, buySellAlertSound, temaTurnAlertSound,
+  showFalseBreak, showRsiSwing, showExhaustion, showDoubleReversal,
 ]
 const PERSISTED_INDICATOR_KEYS = [
   'showMA', 'showBOLL', 'showOBV', 'showMACD', 'showKDJ', 'showRSI', 'showATR', 'showVWAP',
@@ -370,8 +494,10 @@ const PERSISTED_INDICATOR_KEYS = [
   'showHullMA', 'showAD', 'showTRIX', 'showTRIXSlope', 'showROC', 'showFractal',
   'showCHOP', 'showElderRay', 'showChaikinOsc', 'showVWAPBands', 'showMassIndex',
   'showUlcerIndex', 'showCoppock', 'showTEMA', 'showTEMASlope', 'showSMI', 'showSignalRatio', 'showSMC',
+  'showBias', 'showCandlePatterns', 'showRS', 'showChipProfit', 'showMtfScore',
   'showChip', 'showVolumeProfile', 'showTDSequential', 'showBBI', 'showLimitLines',
   'showDivergence', 'showWeisWave', 'showBuySell', 'showTemaTurn', 'buySellAlertSound', 'temaTurnAlertSound',
+  'showFalseBreak', 'showRsiSwing', 'showExhaustion', 'showDoubleReversal',
 ]
 const PERSISTED_KLT_SET = new Set(INTERVALS.map(it => it.klt))
 
@@ -391,7 +517,7 @@ function loadIndicatorSettings() {
     if (typeof data.divergenceSource === 'string' && ['rsi', 'macd', 'kdj'].includes(data.divergenceSource)) {
       divergenceSource.value = data.divergenceSource
     }
-    // 买卖点共振阈值（14 路等权制 4/6/7）；旧档值不在新档位时落默认「标准 6」——
+    // 买卖点共振阈值（15 路等权制 4/6/7）；旧档值不在新档位时落默认「标准 6」——
     // 旧加权制 2/3/4 一次性 +1 迁移（2→3、3→4、4→5）；旧 9/10 路 3/5 落默认、4 语义由「标准」变「灵敏」
     if (BUY_SELL_SCORE_OPTIONS.some(o => o.value === data.buySellMinScore)) {
       buySellMinScore.value = data.buySellMinScore
@@ -463,6 +589,10 @@ let tdSequentialPrimitive = null
 let massZonePrimitive = null
 /** Mass 反转窗口数据缓存（按 mergedRawRowsVersion 失效） */
 const massZoneCache = { version: -1, data: null }
+/** 「SMI 底部/顶部区域」primitive 实例（主图半透明竖带） */
+let smiZonePrimitive = null
+/** SMI 区域数据缓存（按 mergedRawRowsVersion 失效） */
+const smiZoneCache = { version: -1, data: null }
 /** 九转计数缓存（按 mergedRawRowsVersion 失效） */
 const tdSequentialCache = { version: -1, counts: null }
 /** 九转用的 OHLCV 缓存（复用 VPVR 缓存格式） */
@@ -492,6 +622,7 @@ const buySellBarsCache = { version: -1, data: null }
 const buySellAlertState = { ready: false, ctx: '', buy: null, sell: null }
 /** 「TEMA 斜率转折」primitive 实例（主图预警/确认标记，独立于买卖点体系） */
 let temaTurnPrimitive = null
+let reversalMarkers = null
 /** TEMA 转折点检测结果缓存（按 mergedRawRowsVersion + 周期失效） */
 const temaTurnCache = { version: -1, klt: '', data: null }
 /**
@@ -561,6 +692,8 @@ const pollIntervalMs = computed(() => {
 let chart = null
 let candleSeries = null
 let volSeries = null
+/** 主图 K 线序列当前价格小数位（小价格合约动态升到 6 位，避免刻度标签被舍入成 0.02） */
+let candlePriceDecimals = 0
 let pollTimer = null
 /** 轮询请求在途标记，避免高频轮询叠加请求 */
 let pollInFlight = false
@@ -745,7 +878,8 @@ function toLineData(times, values) {
 }
 
 /** 单根 K 的近似「成本中枢」：优先日 VWAP（成交额/量），否则典型价，夹在 [L,H] */
-import { chipBarCostCenter, addChipVolumeKernel, calcChipDistribution } from './kline/chip'
+import { chipBarCostCenter, addChipVolumeKernel, calcChipDistribution, profitRatioSeries } from './kline/chip'
+import { mtfScoreBundle } from './kline/multiTimeframe'
 
 function drawChipCanvas() {
   const canvas = chipCanvasRef.value
@@ -848,6 +982,13 @@ function tearDownAllSubPanes() {
   ind.signalRatioBearish = removeSeriesSafe(ind.signalRatioBearish)
   ind.signalRatioNet = removeSeriesSafe(ind.signalRatioNet)
   ind.weisWave = removeSeriesSafe(ind.weisWave)
+  ind.bias6Line = removeSeriesSafe(ind.bias6Line)
+  ind.bias12Line = removeSeriesSafe(ind.bias12Line)
+  ind.bias24Line = removeSeriesSafe(ind.bias24Line)
+  ind.rsLine = removeSeriesSafe(ind.rsLine)
+  ind.rsEmaLine = removeSeriesSafe(ind.rsEmaLine)
+  ind.chipProfitLine = removeSeriesSafe(ind.chipProfitLine)
+  ind.mtfHist = removeSeriesSafe(ind.mtfHist)
   while (chart.panes().length > 1) {
     chart.removePane(chart.panes().length - 1)
   }
@@ -860,7 +1001,7 @@ const subLineOpts = {
   priceLineVisible: false,
 }
 
-function syncSubPaneIndicators(times, closes, highs, lows, vols) {
+function syncSubPaneIndicators(times, closes, highs, lows, vols, days) {
   if (!chart) return
   tearDownAllSubPanes()
 
@@ -895,6 +1036,11 @@ function syncSubPaneIndicators(times, closes, highs, lows, vols) {
   if (showCoppock.value) subs.push('coppock')
   if (showSMI.value) subs.push('smi')
   if (showSignalRatio.value) subs.push('signalRatio')
+  if (showBias.value) subs.push('bias')
+  if (showRS.value) subs.push('rs')
+  if (showChipProfit.value) subs.push('chipProfit')
+  // 多周期共振仅日K（→周线）/周K（→月线）可用
+  if (showMtfScore.value && (activeKlt.value === '101' || activeKlt.value === '102')) subs.push('mtfScore')
   if (showWeisWave.value) subs.push('weisWave')
   if (subs.length === 0) return
 
@@ -1806,6 +1952,110 @@ function syncSubPaneIndicators(times, closes, highs, lows, vols) {
         })
       }
       ind.weisWave.setData(wwData)
+    } else if (key === 'bias') {
+      // BIAS 乖离率（6/12/24 三线）：衡量价格偏离均线程度，A股本土经典
+      const b6 = biasValues(closes, 6)
+      const b12 = biasValues(closes, 12)
+      const b24 = biasValues(closes, 24)
+      ind.bias6Line = chart.addSeries(
+        LineSeries,
+        { ...subLineOpts, color: '#ef4444', title: 'BIAS6', priceFormat: { type: 'price', precision: 2, minMove: 0.01 } },
+        paneIdx,
+      )
+      ind.bias12Line = chart.addSeries(
+        LineSeries,
+        { ...subLineOpts, color: '#3b82f6', title: 'BIAS12', priceFormat: { type: 'price', precision: 2, minMove: 0.01 } },
+        paneIdx,
+      )
+      ind.bias24Line = chart.addSeries(
+        LineSeries,
+        { ...subLineOpts, color: '#f59e0b', title: 'BIAS24', priceFormat: { type: 'price', precision: 2, minMove: 0.01 } },
+        paneIdx,
+      )
+      ind.bias6Line.setData(toLineData(times, b6))
+      ind.bias12Line.setData(toLineData(times, b12))
+      ind.bias24Line.setData(toLineData(times, b24))
+    } else if (key === 'rs') {
+      // RS 相对强度：个股/基准指数×100，基准按板块自动匹配（沪→上证、深→深成、创业→创业指、科创→科创50、北交→北证50）
+      const benchMap = rsBenchCloseMap()
+      const benchCloses = days.map((d) => benchMap.get(d) ?? null)
+      const rs = rsValues(closes, benchCloses)
+      const rsEma = emaFinite(rs, 12)
+      ind.rsLine = chart.addSeries(
+        LineSeries,
+        { ...subLineOpts, color: '#ef4444', lineWidth: 2, title: 'RS', priceFormat: { type: 'price', precision: 2, minMove: 0.01 } },
+        paneIdx,
+      )
+      ind.rsEmaLine = chart.addSeries(
+        LineSeries,
+        { ...subLineOpts, color: '#f59e0b', title: 'RS·EMA12', priceFormat: { type: 'price', precision: 2, minMove: 0.01 } },
+        paneIdx,
+      )
+      ind.rsLine.setData(toLineData(times, rs))
+      ind.rsEmaLine.setData(toLineData(times, rsEma))
+    } else if (key === 'chipProfit') {
+      // 获利盘比例：沿 K 线逐根推进筹码分布（换手衰减模型），当前价下方筹码占比 0~100%
+      const pr = profitRatioSeries(mergedRawRows, 50)
+      // profitRatioSeries 内部按 day 升序返回，建立 day→ratio 映射避免行序差异错位
+      const sortedRows = mergedRawRows
+        .map((r) => extractYmdDatePart(String(r.day || '').replace(/\//g, '-')))
+        .filter((d) => d)
+        .sort()
+      const ratioByDay = new Map()
+      for (let i = 0; i < sortedRows.length && i < pr.ratios.length; i++) {
+        ratioByDay.set(sortedRows[i], pr.ratios[i])
+      }
+      ind.chipProfitLine = chart.addSeries(
+        LineSeries,
+        {
+          ...subLineOpts,
+          color: '#ef4444',
+          lineWidth: 2,
+          title: '获利盘',
+          priceFormat: { type: 'price', precision: 1, minMove: 0.1 },
+        },
+        paneIdx,
+      )
+      const prData = []
+      for (let i = 0; i < times.length; i++) {
+        const v = ratioByDay.get(days[i])
+        if (v == null || !Number.isFinite(v)) continue
+        prData.push({ time: times[i], value: v * 100 })
+      }
+      ind.chipProfitLine.setData(prData)
+    } else if (key === 'mtfScore') {
+      // 多周期共振评分：当前周期 50% + 上一级周期 50%（日K→周线 / 周K→月线），防未来数据
+      const mtf = mtfScoreBundle(mergedRawRows, activeKlt.value === '101' ? 'weekly' : 'monthly')
+      // mtfScoreBundle 内部按 day 升序返回，建立 day→score 映射避免行序差异错位
+      const sortedRows = mergedRawRows
+        .map((r) => extractYmdDatePart(String(r.day || '').replace(/\//g, '-')))
+        .filter((d) => d)
+        .sort()
+      const scoreByDay = new Map()
+      for (let i = 0; i < sortedRows.length && i < mtf.scores.length; i++) {
+        scoreByDay.set(sortedRows[i], mtf.scores[i])
+      }
+      ind.mtfHist = chart.addSeries(
+        HistogramSeries,
+        {
+          title: '共振',
+          priceLineVisible: false,
+          lastValueVisible: true,
+          priceFormat: { type: 'price', precision: 0, minMove: 1 },
+        },
+        paneIdx,
+      )
+      const mtfData = []
+      for (let i = 0; i < times.length; i++) {
+        const sv = scoreByDay.get(days[i])
+        if (sv == null || !Number.isFinite(sv)) continue
+        mtfData.push({
+          time: times[i],
+          value: sv,
+          color: sv >= 60 ? 'rgba(239,68,68,0.8)' : sv <= 40 ? 'rgba(34,197,94,0.8)' : 'rgba(148,163,184,0.6)',
+        })
+      }
+      ind.mtfHist.setData(mtfData)
     }
     paneIdx++
   }
@@ -1824,6 +2074,8 @@ function syncIndicators() {
   syncTDSequentialPrimitive()
   // Mass Index 反转窗口为 primitive（主图竖带），随 Mass 开关同步
   syncMassZonePrimitive()
+  // SMI 底部/顶部区域为 primitive（主图竖带），随 SMI 开关同步
+  syncSMIZonePrimitive()
   // 自动背离为 primitive（主图连线+徽章），单独同步
   syncDivergencePrimitive()
   // 买卖点预测为 primitive（主图箭头标注），单独同步
@@ -1834,7 +2086,8 @@ function syncIndicators() {
   syncBBISeries()
   syncLimitPriceLines()
 
-  const { times, opens, closes, highs, lows, vols } = extractOHLCV(mergedRawRows)
+  const { times, opens, closes, highs, lows, vols, days } = extractOHLCV(mergedRawRows)
+  syncReversalMarkers({ times, opens, closes, highs, lows, vols })
   if (!times.length) {
     ind.ma5 = removeSeriesSafe(ind.ma5)
     ind.ma10 = removeSeriesSafe(ind.ma10)
@@ -2556,7 +2809,55 @@ function syncIndicators() {
     ind.smcObBot = removeSeriesSafe(ind.smcObBot)
   }
 
-  syncSubPaneIndicators(times, closes, highs, lows, vols)
+  // K线形态识别：主图打点（红点=看涨形态@最低价下方语义即标在低点，绿点=看跌形态标在高点）
+  if (showCandlePatterns.value) {
+    const pats = candlePatternsValues(opens, highs, lows, closes)
+    if (!ind.patBullLine) {
+      ind.patBullLine = chart.addSeries(
+        LineSeries,
+        { ...lineCommon, color: CLR_RISE, lineWidth: 0, pointMarkersVisible: true, pointMarkersRadius: 5, title: '形↑', lastValueVisible: false, priceLineVisible: false },
+        0,
+      )
+      ind.patBearLine = chart.addSeries(
+        LineSeries,
+        { ...lineCommon, color: CLR_FALL, lineWidth: 0, pointMarkersVisible: true, pointMarkersRadius: 5, title: '形↓', lastValueVisible: false, priceLineVisible: false },
+        0,
+      )
+    }
+    ind.patBullLine.setData(pats.bullish.map((p) => ({ time: times[p.idx], value: lows[p.idx] })).sort((a, b) => a.time - b.time))
+    ind.patBearLine.setData(pats.bearish.map((p) => ({ time: times[p.idx], value: highs[p.idx] })).sort((a, b) => a.time - b.time))
+  } else {
+    ind.patBullLine = removeSeriesSafe(ind.patBullLine)
+    ind.patBearLine = removeSeriesSafe(ind.patBearLine)
+  }
+
+  syncSubPaneIndicators(times, closes, highs, lows, vols, days)
+}
+
+function syncReversalMarkers(bars) {
+  const enabled = {
+    falseBreak: showFalseBreak.value,
+    rsiSwing: showRsiSwing.value,
+    exhaustion: showExhaustion.value,
+    double: showDoubleReversal.value,
+  }
+  if (!Object.values(enabled).some(Boolean)) {
+    if (reversalMarkers) reversalMarkers.detach()
+    reversalMarkers = null
+    return
+  }
+  const names = { falseBreak: '假破', rsiSwing: 'RSI摆', exhaustion: '衰竭', double: '双底顶' }
+  const phases = { warning: '预', confirm: '确', invalid: '失' }
+  const events = reversalSignals(bars, enabled.rsiSwing ? rsiBundle(bars.closes) : [], enabled)
+  const markers = events.map(event => ({
+    time: bars.times[event.index],
+    position: event.direction === 'bull' ? 'belowBar' : 'aboveBar',
+    color: event.phase === 'invalid' ? '#9ca3af' : event.direction === 'bull' ? CLR_RISE : CLR_FALL,
+    shape: event.phase === 'confirm' ? (event.direction === 'bull' ? 'arrowUp' : 'arrowDown') : 'circle',
+    text: `${names[event.type]}${phases[event.phase]}`,
+  }))
+  if (!reversalMarkers) reversalMarkers = createSeriesMarkers(candleSeries, markers)
+  else reversalMarkers.setMarkers(markers)
 }
 
 function formatCrosshairTime(time) {
@@ -2622,17 +2923,17 @@ function formatPanelTitleDay(r) {
   return formatCrosshairTime(t)
 }
 
-/** 标题行最新价/涨跌幅：始终取数据中最新一根 K 线（不随十字线漂移），实时刷新后自动更新；
- *  涨跌幅沿用 K 线自带口径（日线=当日相对昨收，周/月K=相对上一周期） */
+/** 标题行价格/涨跌幅：跟随十字线（悬停历史 K 线时显示该 K 线收盘价与涨跌幅），未悬停时取最新一根，
+ *  实时刷新后自动更新；涨跌幅沿用 K 线自带口径（日线=当日相对昨收，周/月K=相对上一周期） */
 const titleQuote = computed(() => {
-  const r = defaultLatestRawRow.value
+  const r = hoverRawRow.value ?? defaultLatestRawRow.value
   if (!r) return null
   const close = parseNumStr(r.close)
   const pct = parseNumStr(r.changePercent)
   const neu = props.darkTheme ? '#94a3b8' : '#64748b'
   const color = pct > 0 ? CLR_RISE : pct < 0 ? CLR_FALL : neu
   return {
-    price: Number.isFinite(close) ? close.toFixed(2) : '--',
+    price: Number.isFinite(close) ? close.toFixed(priceDecimalsFor(close)) : '--',
     pct: Number.isFinite(pct) ? `${pct > 0 ? '+' : ''}${pct.toFixed(2)}%` : '--',
     color,
   }
@@ -2706,7 +3007,7 @@ function evaluateIndicatorSignals(endIdx) {
   const sliced = endIdx != null && endIdx >= 0 && endIdx < rows.length - 1
     ? rows.slice(0, endIdx + 1)
     : rows
-  const { times, opens, closes, highs, lows, vols } = extractOHLCV(sliced)
+  const { times, opens, closes, highs, lows, vols, days } = extractOHLCV(sliced)
   const n = times.length
   if (n < 2) return []
 
@@ -3250,6 +3551,70 @@ function evaluateIndicatorSignals(endIdx) {
     }
   }
 
+  // ── BIAS 乖离率：BIAS6 极端值判超买超卖，BIAS24 判中期多空 ──
+  {
+    const b6 = biasValues(closes, 6)
+    const b24 = biasValues(closes, 24)
+    const v6 = last(b6), v24 = last(b24)
+    if (v6 != null && v24 != null) {
+      if (v6 > 8) signals.push({ name: 'BIAS', signal: 'bearish' })
+      else if (v6 < -8) signals.push({ name: 'BIAS', signal: 'bullish' })
+      else if (v24 > 0) signals.push({ name: 'BIAS', signal: 'bullish' })
+      else if (v24 < 0) signals.push({ name: 'BIAS', signal: 'bearish' })
+      else signals.push({ name: 'BIAS', signal: 'neutral' })
+    }
+  }
+
+  // ── K线形态：最后一根 K 线命中形态才输出 ──
+  {
+    const pats = candlePatternsValues(opens, highs, lows, closes)
+    const lastIdx = n - 1
+    const bullHit = pats.bullish.find((p) => p.idx === lastIdx)
+    const bearHit = pats.bearish.find((p) => p.idx === lastIdx)
+    if (bullHit) signals.push({ name: bullHit.name, signal: 'bullish' })
+    else if (bearHit) signals.push({ name: bearHit.name, signal: 'bearish' })
+    else signals.push({ name: 'K线形态', signal: 'neutral' })
+  }
+
+  // ── 获利盘比例：筹码换手衰减模型，<10% 超跌 / >90% 抛压 ──
+  {
+    const pr = profitRatioSeries(sliced, 50)
+    const v = pr.ratios.length ? pr.ratios[pr.ratios.length - 1] : null
+    if (v != null && Number.isFinite(v)) {
+      if (v <= 0.1) signals.push({ name: '获利盘', signal: 'bullish' })
+      else if (v >= 0.9) signals.push({ name: '获利盘', signal: 'bearish' })
+      else signals.push({ name: '获利盘', signal: 'neutral' })
+    }
+  }
+
+  // ── RS 相对强度：个股/基准指数，RS 上行=跑赢基准 ──
+  {
+    const benchMap = rsBenchCloseMap()
+    const benchCloses = days.map((d) => benchMap.get(d) ?? null)
+    if (benchCloses.some((b) => b != null)) {
+      const rs = rsValues(closes, benchCloses)
+      const v = last(rs), pv = prev(rs)
+      if (v != null && pv != null) {
+        if (v > pv) signals.push({ name: 'RS', signal: 'bullish' })
+        else if (v < pv) signals.push({ name: 'RS', signal: 'bearish' })
+        else signals.push({ name: 'RS', signal: 'neutral' })
+      }
+    }
+  }
+
+  // ── 多周期共振评分：>=60 共振偏多，<=40 共振偏空（仅日K/周K） ──
+  {
+    if (activeKlt.value === '101' || activeKlt.value === '102') {
+      const mtf = mtfScoreBundle(sliced, activeKlt.value === '101' ? 'weekly' : 'monthly')
+      const v = last(mtf.scores)
+      if (v != null) {
+        if (v >= 60) signals.push({ name: '多周期共振', signal: 'bullish' })
+        else if (v <= 40) signals.push({ name: '多周期共振', signal: 'bearish' })
+        else signals.push({ name: '多周期共振', signal: 'neutral' })
+      }
+    }
+  }
+
   return signals
 }
 
@@ -3441,7 +3806,7 @@ function onLongDragWindowMove(e) {
   const raw = candleSeries.coordinateToPrice(y)
   const price = raw == null ? NaN : Number(raw)
   if (!Number.isFinite(price)) return
-  const s = price.toFixed(2)
+  const s = price.toFixed(priceDecimalsFor(price))
   const line = longLineByKind[longDragKind]
   if (line) {
     try {
@@ -3551,8 +3916,9 @@ const longPositionHint = computed(() => {
   const s = longPositionStats.value
   if (!s) return ''
   const parts = []
-  if (Number.isFinite(s.riskPts)) parts.push(`风险幅度 ${s.riskPts.toFixed(2)}`)
-  if (Number.isFinite(s.rewardPts)) parts.push(`目标幅度 ${s.rewardPts.toFixed(2)}`)
+  const d = priceDecimalsFor(entry)
+  if (Number.isFinite(s.riskPts)) parts.push(`风险幅度 ${s.riskPts.toFixed(d)}`)
+  if (Number.isFinite(s.rewardPts)) parts.push(`目标幅度 ${s.rewardPts.toFixed(d)}`)
   if (Number.isFinite(s.riskRr) && s.riskRr > 0) parts.push(`盈亏比 1 : ${s.riskRr.toFixed(2)}`)
   parts.push('单击线条可拖动改价')
   return parts.join(' · ')
@@ -3737,6 +4103,37 @@ function syncMassZonePrimitive() {
   }
 }
 
+// ===== SMI 底部/顶部区域（主图叠加 primitive）=====
+
+/** SMI 区域数据 getter：带版本缓存（times + SMI/Signal 序列 + 高低价），阈值/区间/买卖点由 primitive 内部按历史分布自适应 */
+function getSMIZoneData() {
+  if (smiZoneCache.version !== mergedRawRowsVersion.value) {
+    const { times, highs, lows, closes } = extractOHLCV(mergedRawRows)
+    const { smi, signal } = smiValues(highs, lows, closes)
+    smiZoneCache.data = { times, smi, signal, highs, lows }
+    smiZoneCache.version = mergedRawRowsVersion.value
+  }
+  return smiZoneCache.data
+}
+
+function ensureSMIZonePrimitive() {
+  if (smiZonePrimitive || !candleSeries) return
+  smiZonePrimitive = createSmiZonePrimitive(candleSeries, getSMIZoneData)
+}
+
+/** SMI 开启时在主图标注历史底部/顶部区域竖带；关闭时卸载 */
+function syncSMIZonePrimitive() {
+  if (showSMI.value) {
+    ensureSMIZonePrimitive()
+    smiZonePrimitive?.requestRedraw()
+  } else if (smiZonePrimitive) {
+    if (candleSeries) {
+      try { candleSeries.detachPrimitive(smiZonePrimitive) } catch { /* ignore */ }
+    }
+    smiZonePrimitive = null
+  }
+}
+
 // ===== BBI 多空指标（主图叠加线）=====
 
 function clearBBISeries() {
@@ -3784,7 +4181,7 @@ function syncBBISeries() {
  */
 function inferLimitPct(evidence) {
   // 注意 prop 名是 code（非 stockCode）；组件收到的代码为后缀格式（600519.SH / 000001.SZ / 00700.HK）或前缀格式（sh600519）
-  const code = String(props.code || '').toUpperCase()
+  const code = String(effectiveCode() || '').toUpperCase()
   if (!code) return null
   // 港股 / 中证指数 / 海外指数 / 美股 / 币安合约 / 美股永续 / OKX：无 A 股涨跌停概念
   if (isHkCode.value || isCsiIndexCode.value || isGlobalIndexCode.value || isBinanceCode.value || isBitgetCode.value || isOKXCode.value) return null
@@ -3793,9 +4190,10 @@ function inferLimitPct(evidence) {
   const digits = code.replace(/[^\d]/g, '')
   if (digits.length < 6) return null
   const pure = digits.slice(-6)
-  // 指数不画线：沪市 000 段是指数（000001.SH 上证指数，注意与深市个股 000001.SZ 平安银行区分）；深市 399 段全为指数
+  // 指数不画线：沪市 000 段是指数（000001.SH 上证指数，注意与深市个股 000001.SZ 平安银行区分）；深市 399 段全为指数；北交所 899 段是指数（899050 北证50）
   const isSH = code.endsWith('.SH') || code.startsWith('SH')
-  if ((isSH && pure.startsWith('000')) || pure.startsWith('399')) return null
+  const isBJ = code.endsWith('.BJ') || code.startsWith('BJ')
+  if ((isSH && pure.startsWith('000')) || pure.startsWith('399') || (isBJ && pure.startsWith('899'))) return null
   // 创业板(30x)/科创板(68x) ±20%（ST 同样 20%）；北交所(8x/4x/920) ±30%
   if (/^(30|68)/.test(pure)) return 0.20
   if (/^(8|4|92)/.test(pure)) return 0.30
@@ -4005,7 +4403,7 @@ function checkBuySellAlert(data) {
   }
   const buyTime = latestTime(data.buys)
   const sellTime = latestTime(data.sells)
-  const ctx = `${props.code}|${activeKlt.value}|${buySellMinScore.value}`
+  const ctx = `${effectiveCode()}|${activeKlt.value}|${buySellMinScore.value}`
   if (!buySellAlertState.ready || buySellAlertState.ctx !== ctx) {
     buySellAlertState.ready = true
     buySellAlertState.ctx = ctx
@@ -4091,7 +4489,7 @@ function checkTemaTurnAlert(data) {
   }
   const buyTime = latestConfTime(data.buys)
   const sellTime = latestConfTime(data.sells)
-  const ctx = `${props.code}|${activeKlt.value}`
+  const ctx = `${effectiveCode()}|${activeKlt.value}`
   if (!temaTurnAlertState.ready || temaTurnAlertState.ctx !== ctx) {
     temaTurnAlertState.ready = true
     temaTurnAlertState.ctx = ctx
@@ -4642,7 +5040,7 @@ function fillLongEntryFromLatestClose() {
   if (!r) return
   const c = parseNumStr(r.close)
   if (!Number.isFinite(c)) return
-  longEntryStr.value = c.toFixed(2)
+  longEntryStr.value = c.toFixed(priceDecimalsFor(c))
   showLongPosition.value = true
   syncLongPositionPriceLines()
 }
@@ -4686,7 +5084,7 @@ function clearLongFocusedPriceField() {
 
 function applyLongPriceFromChartByField(kind, price) {
   if (!Number.isFinite(price)) return
-  const s = price.toFixed(2)
+  const s = price.toFixed(priceDecimalsFor(price))
   showLongPosition.value = true
   if (kind === 'entry') longEntryStr.value = s
   else if (kind === 'stop') longStopStr.value = s
@@ -4710,7 +5108,7 @@ function resetLongClickSequence() {
 
 function applyLongClickPrice(price) {
   if (!Number.isFinite(price)) return
-  const s = price.toFixed(2)
+  const s = price.toFixed(priceDecimalsFor(price))
   const step = longClickNextField.value
   if (step === 'entry') {
     longEntryStr.value = s
@@ -4769,11 +5167,24 @@ function formatEastMoneyEndFromOldest(oldestDayField, klt) {
   return formatYmdHmsCompactShanghai((sec - back) * 1000)
 }
 
+/** 按最新收盘价动态调整主图价格刻度精度：小价格合约（如 0.03）升到 6 位小数，
+ *  避免 K 线右侧刻度/最新价标签被默认 2 位精度舍入丢失有效数字 */
+function updateCandleSeriesPriceFormat(lastClose) {
+  if (!candleSeries) return
+  const d = priceDecimalsFor(lastClose)
+  if (d === candlePriceDecimals) return
+  candlePriceDecimals = d
+  candleSeries.applyOptions({
+    priceFormat: { type: 'price', precision: d, minMove: Math.pow(10, -d) },
+  })
+}
+
 function applySeriesFromRaw() {
   if (!candleSeries || !volSeries) return
   const { candles, volumes } = toSeriesData(mergedRawRows)
   candleSeries.setData(candles)
   volSeries.setData(volumes)
+  updateCandleSeriesPriceFormat(candles.length ? candles[candles.length - 1].close : NaN)
   syncIndicators()
   syncLongPositionPriceLines()
 }
@@ -4832,7 +5243,7 @@ function clearPoll() {
 function setupPoll() {
   clearPoll()
   const ms = pollIntervalMs.value
-  if (ms > 0 && props.code) {
+  if (ms > 0 && effectiveCode()) {
     pollTimer = setInterval(refreshLatestPoll, ms)
   }
 }
@@ -4905,6 +5316,10 @@ function disposeChart() {
       try { candleSeries.detachPrimitive(massZonePrimitive) } catch { /* ignore */ }
     }
     massZonePrimitive = null
+    if (smiZonePrimitive && candleSeries) {
+      try { candleSeries.detachPrimitive(smiZonePrimitive) } catch { /* ignore */ }
+    }
+    smiZonePrimitive = null
     if (divergencePrimitive && candleSeries) {
       try { candleSeries.detachPrimitive(divergencePrimitive) } catch { /* ignore */ }
     }
@@ -4917,6 +5332,8 @@ function disposeChart() {
       try { candleSeries.detachPrimitive(temaTurnPrimitive) } catch { /* ignore */ }
     }
     temaTurnPrimitive = null
+    if (reversalMarkers) reversalMarkers.detach()
+    reversalMarkers = null
     if (bbiSeries) {
       try { chart.removeSeries(bbiSeries) } catch { /* ignore */ }
     }
@@ -5046,14 +5463,14 @@ async function loadOlderHistory() {
     loadingHistory.value ||
     !hasMoreOlder.value ||
     !mergedRawRows.length ||
-    !props.code ||
+    !effectiveCode() ||
     !chart ||
     !candleSeries
   ) {
     return
   }
   const kltSnap = activeKlt.value
-  const codeSnap = props.code
+  const codeSnap = effectiveCode()
   const adjustSnap = adjustFlagForRequest.value
   const oldest = mergedRawRows[0]
   const end = formatEastMoneyEndFromOldest(oldest.day, kltSnap)
@@ -5067,13 +5484,13 @@ async function loadOlderHistory() {
   try {
     const result = await GetStockKLinePageWithFallback(
       codeSnap,
-      props.stockName || '',
+      effectiveName() || '',
       kltSnap,
       HISTORY_PAGE_SIZE,
       end,
       adjustSnap,
     )
-    if (kltSnap !== activeKlt.value || codeSnap !== props.code || adjustSnap !== adjustFlagForRequest.value) return
+    if (kltSnap !== activeKlt.value || codeSnap !== effectiveCode() || adjustSnap !== adjustFlagForRequest.value) return
     const src = result?.source || ''
     if (src) activeDataSource.value = src
     const raw = result?.data
@@ -5115,23 +5532,23 @@ async function loadOlderHistory() {
 }
 
 async function refreshLatestPoll() {
-  if (!props.code || !candleSeries) return
+  if (!effectiveCode() || !candleSeries) return
   // 10 秒节奏下，MAC 单次请求最长等 5 秒并可能继续走降级链，需防止两次轮询叠加
   if (pollInFlight) return
   pollInFlight = true
   const kltSnap = activeKlt.value
-  const codeSnap = props.code
+  const codeSnap = effectiveCode()
   const adjustSnap = adjustFlagForRequest.value
   try {
     const meta = INTERVALS.find((x) => x.klt === kltSnap) || INTERVALS[0]
     const result = await GetStockKLineWithFallback(
       codeSnap,
-      props.stockName || '',
+      effectiveName() || '',
       meta.klt,
       meta.limit,
       adjustSnap,
     )
-    if (codeSnap !== props.code || activeKlt.value !== kltSnap || adjustSnap !== adjustFlagForRequest.value) return
+    if (codeSnap !== effectiveCode() || activeKlt.value !== kltSnap || adjustSnap !== adjustFlagForRequest.value) return
     const src = result?.source || ''
     if (src) activeDataSource.value = src
     const raw = result?.data
@@ -5249,20 +5666,33 @@ function ensureChart() {
 }
 
 async function loadData() {
-  if (!props.code) {
-    errorText.value = '未设置股票代码'
-    mergedRawRows = []
-    mergedRawRowsVersion.value++
-    syncDefaultLatestPanelRow()
-    hasMoreOlder.value = true
-    lastOlderHistoryEndTried = ''
-    candleSeries?.setData([])
-    volSeries?.setData([])
-    syncLongPositionPriceLines()
-    chipItems.value = []
-    chipMeta.value = { avgCost: 0, profitRatio: 0, current: 0, hoverDate: '', minPrice: 0, maxPrice: 0 }
-    return
+  // 取数优先级：快捷指数覆盖 > props.code > internalCode（自选列表 fallback）；都空时 resolve 自选列表
+  const emCode = quickIndexCode.value || props.code || internalCode.value
+  const emName = quickIndexName.value || props.stockName || internalName.value
+  if (!emCode) {
+    // props 和 internal 都空，resolve 自选列表
+    const ok = await resolveFirstFollowedStock()
+    if (!ok) {
+      mergedRawRows = []
+      mergedRawRowsVersion.value++
+      syncDefaultLatestPanelRow()
+      hasMoreOlder.value = true
+      lastOlderHistoryEndTried = ''
+      candleSeries?.setData([])
+      volSeries?.setData([])
+      syncLongPositionPriceLines()
+      chipItems.value = []
+      chipMeta.value = { avgCost: 0, profitRatio: 0, current: 0, hoverDate: '', minPrice: 0, maxPrice: 0 }
+      return
+    }
+    // resolve 成功，用新赋值的 internalCode/internalName 继续
+    return loadDataWithCode(internalCode.value, internalName.value)
   }
+  return loadDataWithCode(emCode, emName)
+}
+
+/** 真正的加载流程：参数 code 必为东财格式（如 000001.SZ），name 可为空 */
+async function loadDataWithCode(code, name) {
   loading.value = true
   errorText.value = ''
   mergedRawRows = []
@@ -5273,8 +5703,8 @@ async function loadData() {
   try {
     const meta = INTERVALS.find((x) => x.klt === activeKlt.value) || INTERVALS[0]
     const result = await GetStockKLineWithFallback(
-      props.code,
-      props.stockName || '',
+      code,
+      name || '',
       meta.klt,
       meta.limit,
       adjustFlagForRequest.value,
@@ -5377,6 +5807,72 @@ const toggleTEMASlope = makeToggle(showTEMASlope, syncIndicators)
 const toggleSMI = makeToggle(showSMI, syncIndicators)
 const toggleSignalRatio = makeToggle(showSignalRatio, syncIndicators)
 const toggleSMC = makeToggle(showSMC, syncIndicators)
+const toggleBias = makeToggle(showBias, syncIndicators)
+const toggleCandlePatterns = makeToggle(showCandlePatterns, syncIndicators)
+const toggleFalseBreak = makeToggle(showFalseBreak, syncIndicators)
+const toggleRsiSwing = makeToggle(showRsiSwing, syncIndicators)
+const toggleExhaustion = makeToggle(showExhaustion, syncIndicators)
+const toggleDoubleReversal = makeToggle(showDoubleReversal, syncIndicators)
+const toggleRS = makeToggle(showRS, syncIndicators)
+const toggleChipProfit = makeToggle(showChipProfit, syncIndicators)
+const toggleMtfScore = makeToggle(showMtfScore, syncIndicators)
+
+// ===== RS 相对强度：基准指数 K 线拉取（按板块自动匹配基准） =====
+const rsBenchRows = ref([])
+const rsBenchKey = ref('')
+const rsBenchLoading = ref(false)
+/**
+ * A股个股 → 基准指数代码：沪市主板→上证指数、科创板→科创50、深市主板/中小板→深证成指、
+ * 创业板→创业板指、北交所→北证50；港美股/加密/指数本身不适用，返回 null。
+ */
+function rsBenchmarkCodeFor(code) {
+  const m = String(code || '').trim().toUpperCase().match(/^(\d{6})\.(SH|SZ|BJ)$/)
+  if (!m) return null
+  const num = m[1]
+  const prefix2 = num.slice(0, 2)
+  if (m[2] === 'SH') return prefix2 === '68' ? '000688.SH' : '000001.SH'
+  if (m[2] === 'SZ') return prefix2 === '30' ? '399006.SZ' : '399001.SZ'
+  if (m[2] === 'BJ') return '899050.BJ'
+  return null
+}
+/** RS 基准行情按 day 键映射（同周期、同复权口径拉取，与主图 K 线逐日对齐） */
+function rsBenchCloseMap() {
+  const map = new Map()
+  for (const r of rsBenchRows.value) {
+    const c = Number(r.close)
+    const d = extractYmdDatePart(String(r.day || '').replace(/\//g, '-'))
+    if (d && Number.isFinite(c) && c > 0) map.set(d, c)
+  }
+  return map
+}
+async function ensureRsBenchmark() {
+  if (!showRS.value || rsBenchLoading.value) return
+  const code = quickIndexCode.value || props.code || internalCode.value
+  const bench = rsBenchmarkCodeFor(code)
+  if (!bench) return
+  const meta = INTERVALS.find((x) => x.klt === activeKlt.value) || INTERVALS[0]
+  const key = `${bench}|${meta.klt}|${adjustFlagForRequest.value}`
+  if (rsBenchKey.value === key) return
+  rsBenchLoading.value = true
+  try {
+    const result = await GetStockKLineWithFallback(bench, '', meta.klt, meta.limit, adjustFlagForRequest.value)
+    const list = Array.isArray(result?.data) ? result.data : []
+    rsBenchRows.value = list
+    rsBenchKey.value = list.length ? key : ''
+    // 基准数据到位后重画，让 RS 曲线从空到有平滑补齐
+    if (showRS.value && list.length) syncIndicators()
+  } catch {
+    rsBenchRows.value = []
+    rsBenchKey.value = ''
+  } finally {
+    rsBenchLoading.value = false
+  }
+}
+watch(
+  () => [showRS.value, activeKlt.value, quickIndexCode.value, props.code, internalCode.value, adjustFlagForRequest.value],
+  () => { ensureRsBenchmark() },
+  { immediate: true },
+)
 const toggleVolumeProfile = makeToggle(showVolumeProfile, syncVolumeProfilePrimitive)
 const toggleTDSequential = makeToggle(showTDSequential, syncTDSequentialPrimitive)
 const toggleBBI = makeToggle(showBBI, syncBBISeries)
@@ -5570,6 +6066,7 @@ onMounted(() => {
     loadData()
     setupPoll()
     refreshFollowStatus()
+    maybeResolveStockName()
   })
 })
 
@@ -5582,12 +6079,23 @@ onBeforeUnmount(() => {
 watch(
   () => props.code,
   () => {
+    // 外部切换标的时清除快捷指数覆盖，避免旧覆盖压住新 code；props.code 一旦有新值就覆盖 internal fallback
+    if (quickIndexKey.value) {
+      quickIndexKey.value = ''
+      quickIndexCode.value = ''
+      quickIndexName.value = ''
+    }
+    if (props.code) {
+      internalCode.value = ''
+      internalName.value = ''
+    }
     hoverRawRow.value = null
     clearAllMeasure()
     clearAllWave()
     loadData()
     setupPoll()
     refreshFollowStatus()
+    maybeResolveStockName()
   },
 )
 
@@ -5633,9 +6141,14 @@ watch(
 
 watch(
   () => props.chartHeight,
-  (h) => {
-    chart?.applyOptions({ height: h })
-    if (showChip.value) nextTick(() => drawChipCanvas())
+  () => {
+    nextTick(() => {
+      const container = chartContainerRef.value
+      if (chart && container) {
+        chart.resize(container.clientWidth, container.clientHeight)
+      }
+      if (showChip.value) drawChipCanvas()
+    })
   },
 )
 
@@ -5666,7 +6179,11 @@ watch(showLongPosition, (newVal) => {
 </script>
 
 <template>
-  <div class="lw-kline-root" :class="{ 'lw-kline--dark': darkTheme }">
+  <div
+    class="lw-kline-root"
+    :class="{ 'lw-kline--dark': darkTheme }"
+    :style="{ height: chartHeight + 'px' }"
+  >
     <div class="lw-kline-body">
       <div class="lw-kline-sidebar" :class="{ 'lw-kline-sidebar--collapsed': sidebarCollapsed }">
         <div v-show="!sidebarCollapsed" class="lw-kline-sidebar__inner">
@@ -5806,6 +6323,30 @@ watch(showLongPosition, (newVal) => {
               <div class="lw-kline-sidebar__group">
                 <NTooltip :delay="500" placement="right-start">
                   <template #trigger>
+                    <NButton size="tiny" :type="showFalseBreak ? 'primary' : 'default'" :secondary="!showFalseBreak" @click="toggleFalseBreak">假突破</NButton>
+                  </template>
+                  <span style="display: block; white-space: pre-line; text-align: left">{{ indicatorTips.falseBreak }}</span>
+                </NTooltip>
+                <NTooltip :delay="500" placement="right-start">
+                  <template #trigger>
+                    <NButton size="tiny" :type="showRsiSwing ? 'primary' : 'default'" :secondary="!showRsiSwing" @click="toggleRsiSwing">RSI摆动</NButton>
+                  </template>
+                  <span style="display: block; white-space: pre-line; text-align: left">{{ indicatorTips.rsiSwing }}</span>
+                </NTooltip>
+                <NTooltip :delay="500" placement="right-start">
+                  <template #trigger>
+                    <NButton size="tiny" :type="showExhaustion ? 'primary' : 'default'" :secondary="!showExhaustion" @click="toggleExhaustion">衰竭量</NButton>
+                  </template>
+                  <span style="display: block; white-space: pre-line; text-align: left">{{ indicatorTips.exhaustion }}</span>
+                </NTooltip>
+                <NTooltip :delay="500" placement="right-start">
+                  <template #trigger>
+                    <NButton size="tiny" :type="showDoubleReversal ? 'primary' : 'default'" :secondary="!showDoubleReversal" @click="toggleDoubleReversal">双底顶</NButton>
+                  </template>
+                  <span style="display: block; white-space: pre-line; text-align: left">{{ indicatorTips.doubleReversal }}</span>
+                </NTooltip>
+                <NTooltip :delay="500" placement="right-start">
+                  <template #trigger>
                     <NButton size="tiny" :type="showTDSequential ? 'primary' : 'default'" :secondary="!showTDSequential" @click="toggleTDSequential">九转</NButton>
                   </template>
                   <span style="display: block; white-space: pre-line; text-align: left">{{ indicatorTips.tdSequential }}</span>
@@ -5867,6 +6408,18 @@ watch(showLongPosition, (newVal) => {
                     <NButton size="tiny" :type="showSAR ? 'primary' : 'default'" :secondary="!showSAR" @click="toggleSAR">SAR</NButton>
                   </template>
                   <span style="display: block; white-space: pre-line; text-align: left">{{ indicatorTips.sar }}</span>
+                </NTooltip>
+                <NTooltip :delay="500" placement="right-start">
+                  <template #trigger>
+                    <NButton size="tiny" :type="showBias ? 'primary' : 'default'" :secondary="!showBias" @click="toggleBias">BIAS</NButton>
+                  </template>
+                  <span style="display: block; white-space: pre-line; text-align: left">{{ indicatorTips.bias }}</span>
+                </NTooltip>
+                <NTooltip :delay="500" placement="right-start">
+                  <template #trigger>
+                    <NButton size="tiny" :type="showCandlePatterns ? 'primary' : 'default'" :secondary="!showCandlePatterns" @click="toggleCandlePatterns">形态</NButton>
+                  </template>
+                  <span style="display: block; white-space: pre-line; text-align: left">{{ indicatorTips.candlePatterns }}</span>
                 </NTooltip>
               </div>
             </div>
@@ -6024,6 +6577,12 @@ watch(showLongPosition, (newVal) => {
                   </template>
                   <span style="display: block; white-space: pre-line; text-align: left">{{ indicatorTips.weisWave }}</span>
                 </NTooltip>
+                <NTooltip :delay="500" placement="right-start">
+                  <template #trigger>
+                    <NButton size="tiny" :type="showChipProfit ? 'primary' : 'default'" :secondary="!showChipProfit" @click="toggleChipProfit">获利盘</NButton>
+                  </template>
+                  <span style="display: block; white-space: pre-line; text-align: left">{{ indicatorTips.chipProfit }}</span>
+                </NTooltip>
               </div>
             </div>
             <div class="lw-kline-sidebar__section">
@@ -6065,6 +6624,18 @@ watch(showLongPosition, (newVal) => {
                   </template>
                   <span style="display: block; white-space: pre-line; text-align: left">{{ indicatorTips.signalRatio }}</span>
                 </NTooltip>
+                <NTooltip :delay="500" placement="right-start">
+                  <template #trigger>
+                    <NButton size="tiny" :type="showRS ? 'primary' : 'default'" :secondary="!showRS" @click="toggleRS">RS</NButton>
+                  </template>
+                  <span style="display: block; white-space: pre-line; text-align: left">{{ indicatorTips.rs }}</span>
+                </NTooltip>
+                <NTooltip :delay="500" placement="right-start">
+                  <template #trigger>
+                    <NButton size="tiny" :type="showMtfScore ? 'primary' : 'default'" :secondary="!showMtfScore" @click="toggleMtfScore">共振</NButton>
+                  </template>
+                  <span style="display: block; white-space: pre-line; text-align: left">{{ indicatorTips.mtfScore }}</span>
+                </NTooltip>
                 <NButton
                   v-if="SHOW_CHIP_TOOLBAR_BUTTON"
                   size="tiny"
@@ -6087,11 +6658,11 @@ watch(showLongPosition, (newVal) => {
       </div>
       <div class="lw-kline-main">
         <NFlex :size="6" wrap style="row-gap: 4px; align-items: center">
-          <div v-if="code || stockName" class="lw-kline-title">
-            <span class="lw-kline-toolbar-name">{{ stockName || code }}</span>
-            <span v-if="stockName && code" class="lw-kline-toolbar-code">{{ code }}</span>
+          <div v-if="displayCode || displayName" class="lw-kline-title">
+            <span class="lw-kline-toolbar-name">{{ displayName || displayCode }}</span>
+            <span v-if="displayName && displayCode" class="lw-kline-toolbar-code">{{ displayCode }}</span>
           </div>
-          <template v-if="code">
+          <template v-if="displayCode">
             <NDropdown
               v-if="!isFollowed"
               trigger="click"
@@ -6121,6 +6692,19 @@ watch(showLongPosition, (newVal) => {
               <span>点击取消关注</span>
             </NTooltip>
           </template>
+          <span style="width: 12px" />
+          <NText depth="3" style="font-size: 12px; margin-right: 2px">指数</NText>
+          <NButton
+            v-for="qi in QUICK_INDEXES"
+            :key="qi.key"
+            size="tiny"
+            :type="quickIndexKey === qi.key ? 'primary' : 'default'"
+            :secondary="quickIndexKey !== qi.key"
+            :title="quickIndexKey === qi.key ? '点击返回当前标的' : ('切换查看 ' + qi.label)"
+            @click="onQuickIndexSelect(qi)"
+          >
+            {{ qi.label }}
+          </NButton>
           <span style="width: 12px" />
           <NText depth="3" style="font-size: 12px; margin-right: 2px">周期</NText>
           <NButton
@@ -6425,13 +7009,11 @@ watch(showLongPosition, (newVal) => {
           <div
             ref="chartContainerRef"
             class="lw-kline-chart"
-            :style="{ height: chartHeight-110 + 'px', minHeight: chartHeight-110 + 'px' }"
           />
           <div
             v-if="showChip"
             class="lw-chip"
             :class="{ 'lw-chip--dark': darkTheme }"
-            :style="{ height: chartHeight-110 + 'px', minHeight: chartHeight-110 + 'px' }"
           >
             <div class="lw-chip__head">
               <span class="lw-chip__title">筹码分布</span>
@@ -6439,7 +7021,7 @@ watch(showLongPosition, (newVal) => {
                 {{ chipMeta.hoverDate }}
               </span>
               <span v-if="chipItems.length" class="lw-chip__meta">
-                均成本 {{ chipMeta.avgCost.toFixed(2) }} · 获利
+                均成本 {{ chipMeta.avgCost.toFixed(priceDecimalsFor(chipMeta.avgCost)) }} · 获利
                 {{ (chipMeta.profitRatio * 100).toFixed(1) }}%
               </span>
             </div>
@@ -6476,12 +7058,15 @@ watch(showLongPosition, (newVal) => {
   width: 100%;
   max-width: 100%;
   min-width: 0;
+  overflow: hidden;
   box-sizing: border-box;
   --wails-draggable: no-drag;
 }
 .lw-kline-body {
   display: flex;
   width: 100%;
+  height: 100%;
+  min-height: 0;
   gap: 8px;
   align-items: stretch;
 }
@@ -6506,12 +7091,18 @@ watch(showLongPosition, (newVal) => {
   border-color: #3f3f46;
 }
 .lw-kline-sidebar__inner {
+  position: absolute;
+  inset: 0;
   min-width: 0;
-  flex: 1 1 auto;
   min-height: 0;
   /* 指标放不下时自身滚动，不撑高页面 */
   overflow-y: auto;
   overflow-x: hidden;
+  scrollbar-width: none;
+  padding-right: 2px;
+}
+.lw-kline-sidebar__inner::-webkit-scrollbar {
+  display: none;
 }
 /* 收起/展开按钮：钉在指标栏右上角，不随指标列表滚动 */
 .lw-kline-sidebar__toggle {
@@ -6569,9 +7160,11 @@ watch(showLongPosition, (newVal) => {
 .lw-kline-main {
   flex: 1 1 0;
   min-width: 0;
+  min-height: 0;
   display: flex;
   flex-direction: column;
   gap: 6px;
+  overflow: hidden;
 }
 .lw-kline-toolbar-name {
   font-size: 14px;
@@ -6695,6 +7288,8 @@ watch(showLongPosition, (newVal) => {
   width: 100%;
   max-width: 100%;
   min-width: 0;
+  min-height: 0;
+  height: 100%;
   position: relative;
   touch-action: none;
   box-sizing: border-box;
@@ -6702,10 +7297,13 @@ watch(showLongPosition, (newVal) => {
 
 .lw-kline-chart-wrap {
   width: 100%;
+  flex: 1 1 0;
   display: flex;
   gap: 10px;
   align-items: stretch;
   min-width: 0;
+  min-height: 0;
+  overflow: hidden;
 }
 .lw-kline--dark .lw-kline-chart {
   border-radius: 4px;
@@ -6719,6 +7317,8 @@ watch(showLongPosition, (newVal) => {
 .lw-chip {
   width: 160px;
   flex: 0 0 160px;
+  min-height: 0;
+  height: 100%;
   border-radius: 4px;
   border: 1px solid #e2e8f0;
   background: #ffffff;

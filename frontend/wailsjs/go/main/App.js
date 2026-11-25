@@ -514,6 +514,10 @@ export function GetBitgetFuturesTicker(arg1) {
   return window['go']['main']['App']['GetBitgetFuturesTicker'](arg1);
 }
 
+export function GetBloombergMarketNews() {
+  return window['go']['main']['App']['GetBloombergMarketNews']();
+}
+
 export function GetChangeRank(arg1, arg2) {
   return window['go']['main']['App']['GetChangeRank'](arg1, arg2);
 }
@@ -604,6 +608,10 @@ export function GetFeishuBotStatus() {
 
 export function GetFollowList(arg1) {
   return window['go']['main']['App']['GetFollowList'](arg1);
+}
+
+export function GetFollowStockInfos(arg1) {
+  return window['go']['main']['App']['GetFollowStockInfos'](arg1);
 }
 
 export function GetFollowedFund() {
@@ -768,6 +776,14 @@ export function GetMarketSignalScanStatus() {
 
 export function GetMarketStatisticByDate(arg1) {
   return window['go']['main']['App']['GetMarketStatisticByDate'](arg1);
+}
+
+export function GetMassBacktestStatus() {
+  return window['go']['main']['App']['GetMassBacktestStatus']();
+}
+
+export function GetMassZoneScanStatus() {
+  return window['go']['main']['App']['GetMassZoneScanStatus']();
 }
 
 export function GetMoneyRankSina(arg1) {
@@ -938,6 +954,10 @@ export function GetSponsorInfo() {
   return window['go']['main']['App']['GetSponsorInfo']();
 }
 
+export function GetStockBoardInfoList() {
+  return window['go']['main']['App']['GetStockBoardInfoList']();
+}
+
 export function GetStockChangeHistory(arg1) {
   return window['go']['main']['App']['GetStockChangeHistory'](arg1);
 }
@@ -960,6 +980,10 @@ export function GetStockEastMoneyKLine(arg1, arg2, arg3, arg4) {
 
 export function GetStockEastMoneyKLinePage(arg1, arg2, arg3, arg4, arg5) {
   return window['go']['main']['App']['GetStockEastMoneyKLinePage'](arg1, arg2, arg3, arg4, arg5);
+}
+
+export function GetStockHolderNumData(arg1) {
+  return window['go']['main']['App']['GetStockHolderNumData'](arg1);
 }
 
 export function GetStockKLine(arg1, arg2, arg3) {
@@ -1502,6 +1526,14 @@ export function StartMarketSignalScan(arg1) {
   return window['go']['main']['App']['StartMarketSignalScan'](arg1);
 }
 
+export function StartMassBacktest(arg1) {
+  return window['go']['main']['App']['StartMassBacktest'](arg1);
+}
+
+export function StartMassZoneScan(arg1) {
+  return window['go']['main']['App']['StartMassZoneScan'](arg1);
+}
+
 export function StockNotice(arg1) {
   return window['go']['main']['App']['StockNotice'](arg1);
 }
@@ -1516,6 +1548,14 @@ export function StopFeishuBot() {
 
 export function StopMarketSignalScan() {
   return window['go']['main']['App']['StopMarketSignalScan']();
+}
+
+export function StopMassBacktest() {
+  return window['go']['main']['App']['StopMassBacktest']();
+}
+
+export function StopMassZoneScan() {
+  return window['go']['main']['App']['StopMassZoneScan']();
 }
 
 export function SubmitAgentFeedback(arg1) {

@@ -11,6 +11,7 @@ import klineChart from "./KLineChart.vue"
 import KLineChart from "./KLineChart.vue";
 import StockLightweightKlineChart from "./StockLightweightKlineChart.vue";
 import { KLINE_MODAL_CONTENT_STYLE, KLINE_MODAL_STYLE, useKlineModalFit } from "./kline/useKlineModalFit";
+import { resolveStockName } from "./kline/stockName";
 import { EventsEmit } from "../../wailsjs/runtime";
 import {FolderOpenOutline, AddOutline, DownloadOutline} from "@vicons/ionicons5";
 import {format} from "date-fns";
@@ -116,7 +117,7 @@ async function showMultiKline(row) {
     return
   }
   multiKlineCode.value = em
-  multiKlineName.value = row.SECURITY_NAME_ABBR || ''
+  multiKlineName.value = row.SECURITY_NAME_ABBR || (await resolveStockName(em))
   multiKlineModalShow.value = true
 }
 
@@ -680,6 +681,7 @@ const toNumber = (value, defaultValue = 0) => {
 </script>
 
 <template>
+  <div class="full-height-page">
     <n-space justify="start">
       <n-card size="small" :bordered="false"  style="text-align: left">
         <n-checkbox   @update:checked="handleCheckedChange" v-model:checked="technicalIndicatorReactive.MACD_GOLDEN_FORK">
@@ -838,7 +840,7 @@ const toNumber = (value, defaultValue = 0) => {
       :pagination="paginationReactive"
       :row-key="(rowData) => rowData.SECUCODE"
       flex-height
-      style="height: calc(100vh - 380px);margin-top: 10px"
+      style="height: 100%; margin-top: 10px"
       @update:page="handlePageChange"
     />
     
@@ -890,6 +892,7 @@ const toNumber = (value, defaultValue = 0) => {
       </n-form-item>
     </n-form>
   </n-modal>
+  </div>
 </template>
 
 <style scoped>

@@ -263,6 +263,8 @@ export function GetBitgetFuturesSymbols():Promise<Array<data.BitgetSymbolInfo>>;
 
 export function GetBitgetFuturesTicker(arg1:string):Promise<Array<data.BitgetTicker>>;
 
+export function GetBloombergMarketNews():Promise<Array<data.BloombergNewsItem>>;
+
 export function GetChangeRank(arg1:number,arg2:number):Promise<data.ChangeRankResult>;
 
 export function GetChangeTypeDailyStats(arg1:number):Promise<Array<data.ChangeTypeDailyStats>>;
@@ -308,6 +310,8 @@ export function GetExchangeAnnouncements(arg1:string,arg2:string,arg3:number):Pr
 export function GetFeishuBotStatus():Promise<string>;
 
 export function GetFollowList(arg1:number):Promise<any>;
+
+export function GetFollowStockInfos(arg1:number):Promise<any>;
 
 export function GetFollowedFund():Promise<Array<data.FollowedFund>>;
 
@@ -390,6 +394,10 @@ export function GetMarketEmotion():Promise<data.MarketEmotion>;
 export function GetMarketSignalScanStatus():Promise<data.MarketSignalScanProgress>;
 
 export function GetMarketStatisticByDate(arg1:string):Promise<Array<models.MarketStatistic>>;
+
+export function GetMassBacktestStatus():Promise<data.MassBacktestProgress>;
+
+export function GetMassZoneScanStatus():Promise<data.MassZoneScanProgress>;
 
 export function GetMoneyRankSina(arg1:string):Promise<Array<Record<string, any>>>;
 
@@ -475,6 +483,8 @@ export function GetSkillList(arg1:models.SkillQuery):Promise<models.SkillPageRes
 
 export function GetSponsorInfo():Promise<Record<string, any>>;
 
+export function GetStockBoardInfoList():Promise<Array<data.StockBoardInfo>>;
+
 export function GetStockChangeHistory(arg1:models.StockChangeHistoryQuery):Promise<models.StockChangeHistoryPageData>;
 
 export function GetStockChanges(arg1:Array<number>,arg2:number,arg3:number):Promise<data.StockChangesResponse>;
@@ -486,6 +496,8 @@ export function GetStockConceptsByStockCode(arg1:string):Promise<Array<data.Conc
 export function GetStockEastMoneyKLine(arg1:string,arg2:string,arg3:string,arg4:number):Promise<any>;
 
 export function GetStockEastMoneyKLinePage(arg1:string,arg2:string,arg3:string,arg4:number,arg5:string):Promise<any>;
+
+export function GetStockHolderNumData(arg1:string):Promise<models.StockHolderNumRespResult>;
 
 export function GetStockKLine(arg1:string,arg2:string,arg3:number):Promise<any>;
 
@@ -757,6 +769,10 @@ export function StartMCPOAuth(arg1:number):Promise<string>;
 
 export function StartMarketSignalScan(arg1:data.MarketSignalScanRequest):Promise<void>;
 
+export function StartMassBacktest(arg1:data.MassBacktestRequest):Promise<void>;
+
+export function StartMassZoneScan(arg1:data.MassZoneScanRequest):Promise<void>;
+
 export function StockNotice(arg1:string):Promise<Array<any>>;
 
 export function StockResearchReport(arg1:string):Promise<Array<any>>;
@@ -764,6 +780,10 @@ export function StockResearchReport(arg1:string):Promise<Array<any>>;
 export function StopFeishuBot():Promise<string>;
 
 export function StopMarketSignalScan():Promise<void>;
+
+export function StopMassBacktest():Promise<void>;
+
+export function StopMassZoneScan():Promise<void>;
 
 export function SubmitAgentFeedback(arg1:models.AgentFeedback):Promise<void>;
 

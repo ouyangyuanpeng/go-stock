@@ -13,8 +13,9 @@ import {
   NButton, NEmpty, NFlex, NModal, NProgress, NSelect, NTag, NText, NTooltip, useMessage,
 } from 'naive-ui'
 import { EventsOff, EventsOn } from '../../wailsjs/runtime'
-import { GetConfig, GetMarketSignalScanStatus, StartMarketSignalScan, StopMarketSignalScan } from '../../wailsjs/go/main/App'
+import { ExportTableToXLSX, GetConfig, GetMarketSignalScanStatus, StartMarketSignalScan, StopMarketSignalScan } from '../../wailsjs/go/main/App'
 import StockLightweightKlineChart from './StockLightweightKlineChart.vue'
+import { boardByCodeRef, codeDigits, conceptOptionsRef, ensureBoardData, industryOptionsRef } from './useStockBoard'
 import { BUY_SELL_SCORE_OPTIONS } from './kline/constants'
 import { KLINE_MODAL_CONTENT_STYLE, KLINE_MODAL_STYLE, useKlineModalFit } from './kline/useKlineModalFit'
 
@@ -27,6 +28,14 @@ const marketOptions = [
   { label: '沪市', value: 'SH' },
   { label: '深市', value: 'SZ' },
   { label: '北交所', value: 'BJ' },
+]
+/** 板块细分（多选）：main=主板 gem=创业板 star=科创板 bj=北交所；空数组 = 全部板块 */
+const boards = ref([])
+const boardOptions = [
+  { label: '主板', value: 'main' },
+  { label: '创业板', value: 'gem' },
+  { label: '科创板', value: 'star' },
+  { label: '北交所', value: 'bj' },
 ]
 const klt = ref('101')
 const kltOptions = [
@@ -50,6 +59,27 @@ const kindOptions = [
   { label: '买点', value: 'buy' },
   { label: '卖点', value: 'sell' },
 ]
+/** 命中信号筛选（多选，纯前端过滤）：不选=全部；匹配方式 any=任一命中 / all=全部命中 */
+const signalFilter = ref([])
+const signalMatch = ref('any')
+const signalMatchOptions = [
+  { label: '任一', value: 'any' },
+  { label: '全部', value: 'all' },
+]
+/** 所属板块（行业）/概念筛选（多选，纯前端过滤）：数据来自本地 all_stock_info，懒加载一次 */
+const industryFilter = ref([])
+const conceptFilter = ref([])
+/** 信号名从扫描结果动态收集（Go 侧以「、」拼接，个别标签含逗号需一并拆分），避免硬编码清单与算法漂移 */
+const signalOptions = computed(() => {
+  const seen = new Set()
+  for (const r of rows.value) {
+    for (const s of splitReasons(r.reasons)) seen.add(s)
+  }
+  return [...seen].sort().map((s) => ({ label: s, value: s }))
+})
+function splitReasons(reasons) {
+  return String(reasons || '').split(/[、,，]/).map((s) => s.trim()).filter(Boolean)
+}
 
 // ---- 扫描状态 ----
 const progress = ref({ running: false, total: 0, scanned: 0, hits: 0, current: '', error: '' })
@@ -72,9 +102,31 @@ const scanSummary = computed(() => {
   return '尚未扫描'
 })
 
-/** 展示结果：方向过滤 + 强度降序、时间降序（默认按信号强度排序） */
+/** 展示结果：方向/命中信号过滤 + 强度降序、时间降序（默认按信号强度排序） */
 const visibleRows = computed(() => {
-  const arr = rows.value.filter((r) => !kindFilter.value || r.kind === kindFilter.value)
+  const sel = signalFilter.value
+  const arr = rows.value.filter((r) => {
+    if (kindFilter.value && r.kind !== kindFilter.value) return false
+    if (sel.length) {
+      const rs = splitReasons(r.reasons)
+      const matched = signalMatch.value === 'all'
+        ? sel.every((s) => rs.includes(s))
+        : sel.some((s) => rs.includes(s))
+      if (!matched) return false
+    }
+    // 所属板块/概念过滤：维度间取交集，维度内任一命中；无板块数据（港美股/未同步）视为不匹配
+    const industrySel = industryFilter.value
+    if (industrySel.length) {
+      const b = boardByCodeRef.value.get(codeDigits(r.code))
+      if (!b || !industrySel.includes(b.industry)) return false
+    }
+    const conceptSel = conceptFilter.value
+    if (conceptSel.length) {
+      const b = boardByCodeRef.value.get(codeDigits(r.code))
+      if (!b || !(b.concepts || []).some((c) => conceptSel.includes(c))) return false
+    }
+    return true
+  })
   return [...arr].sort((a, b) => (b.score - a.score) || (b.time - a.time))
 })
 
@@ -84,6 +136,7 @@ async function startScan() {
   try {
     await StartMarketSignalScan({
       markets: markets.value,
+      boards: boards.value,
       klt: klt.value,
       minScore: minScore.value,
       recentDays: recentDays.value,
@@ -111,6 +164,8 @@ function onHit(h) {
 onMounted(() => {
   EventsOn('marketSignalScanProgress', onProgress)
   EventsOn('marketSignalScanHit', onHit)
+  // 板块/概念映射懒加载（过滤下拉用），失败不影响扫描功能
+  ensureBoardData()
   // 应用重启/页面刷新后，若 Go 侧扫描仍在进行，接上进度显示
   GetMarketSignalScanStatus().then(onProgress).catch(() => {})
   GetConfig().then((res) => { darkTheme.value = !!res.darkTheme }).catch(() => {})
@@ -189,6 +244,57 @@ function pctVsSignal(r) {
   if (!p || !c) return null
   return (c - p) / p * 100
 }
+
+/** 行结果对应的板块信息（行业+概念，来自本地 all_stock_info 懒加载映射） */
+function boardOf(r) {
+  return boardByCodeRef.value.get(codeDigits(r.code)) || null
+}
+function boardText(r) {
+  const b = boardOf(r)
+  if (!b) return '—'
+  const cs = b.concepts || []
+  return `${b.industry || '—'} · ${cs.slice(0, 4).join('/')}${cs.length > 4 ? ' 等' : ''}`
+}
+
+/** 导出命中信号为 Excel：弹系统保存框让用户选择保存位置，用户取消时后端返回空串 */
+async function exportExcel() {
+  const list = visibleRows.value
+  if (!list.length) {
+    message.warning('暂无可导出的命中信号')
+    return
+  }
+  const d = new Date()
+  const p2 = (x) => String(x).padStart(2, '0')
+  const fname = `全市场买卖点扫描_${d.getFullYear()}${p2(d.getMonth() + 1)}${p2(d.getDate())}-${p2(d.getHours())}${p2(d.getMinutes())}${p2(d.getSeconds())}.xlsx`
+  const cols = [
+    { title: '股票名称', key: 'name' }, { title: '代码', key: 'code' }, { title: '市场', key: 'market' },
+    { title: '方向', key: 'kind' }, { title: '信号强度', key: 'score' }, { title: '信号时间', key: 'timeText' },
+    { title: '距最新根数', key: 'lag' }, { title: '信号价', key: 'price' },
+    { title: '最新价', key: 'latestClose' }, { title: '当日涨跌%', key: 'latestPct' },
+    { title: '相对信号涨跌%', key: 'vsSignal' }, { title: '命中信号', key: 'reasons' },
+    { title: '板块/概念', key: 'board' },
+  ]
+  const mk = { SH: '沪', SZ: '深', BJ: '京' }
+  const out = list.map((r) => {
+    const vs = pctVsSignal(r)
+    return {
+      name: r.name || '', code: r.code || '', market: mk[r.market] || r.market || '',
+      kind: r.kind === 'buy' ? '买点' : '卖点', score: Number(r.score) || 0,
+      timeText: r.timeText || '', lag: Number(r.lag) || 0, price: Number(r.price) || 0,
+      latestClose: Number(r.latestClose) || 0, latestPct: Number(r.latestPct) || 0,
+      vsSignal: vs === null || vs === undefined ? '' : Number(vs),
+      reasons: r.reasons || '',
+      board: boardText(r),
+    }
+  })
+  try {
+    const saved = await ExportTableToXLSX(fname, { sheetName: '买卖点扫描', columns: cols, rows: out })
+    if (saved) message.success(`已导出 ${out.length} 条：${saved}`)
+    else message.info('已取消导出')
+  } catch (err) {
+    message.error(`导出失败: ${err}`)
+  }
+}
 </script>
 
 <template>
@@ -201,10 +307,15 @@ function pctVsSignal(r) {
           <NButton v-else size="small" type="warning" @click="stopScan">停止</NButton>
         </NFlex>
       </NFlex>
-      <NFlex :size="8" align="center" style="margin-top: 8px;" :wrap="false">
+      <!-- 扫描条件行：影响扫描本身的参数 -->
+      <NFlex :size="8" align="center" style="margin-top: 8px;">
         <div class="field" style="flex: 1.2;">
           <NText depth="3" style="font-size: 12px;">市场范围（不选=全部）</NText>
           <NSelect v-model:value="markets" multiple clearable :options="marketOptions" :z-index="10002" style="width: 100%;" />
+        </div>
+        <div class="field" style="flex: 1.2;">
+          <NText depth="3" style="font-size: 12px;">板块细分（不选=全部）</NText>
+          <NSelect v-model:value="boards" multiple clearable :options="boardOptions" :z-index="10002" style="width: 100%;" />
         </div>
         <div class="field">
           <NText depth="3" style="font-size: 12px;">周期</NText>
@@ -221,6 +332,60 @@ function pctVsSignal(r) {
         <div class="field">
           <NText depth="3" style="font-size: 12px;">方向</NText>
           <NSelect v-model:value="kindFilter" :options="kindOptions" :z-index="10002" style="width: 100%;" />
+        </div>
+      </NFlex>
+      <!-- 结果过滤行：纯前端过滤，不影响扫描 -->
+      <NFlex :size="8" align="center" style="margin-top: 8px;">
+        <div class="field" style="flex: 1.2;">
+          <NText depth="3" style="font-size: 12px;">所属板块（不选=全部）</NText>
+          <NSelect
+            v-model:value="industryFilter"
+            multiple
+            clearable
+            filterable
+            :options="industryOptionsRef"
+            :max-tag-count="1"
+            :consistent-menu-width="false"
+            :z-index="10002"
+            style="width: 100%;"
+          />
+        </div>
+        <div class="field" style="flex: 1.2;">
+          <NText depth="3" style="font-size: 12px;">概念（不选=全部）</NText>
+          <NSelect
+            v-model:value="conceptFilter"
+            multiple
+            clearable
+            filterable
+            :options="conceptOptionsRef"
+            :max-tag-count="1"
+            :consistent-menu-width="false"
+            :z-index="10002"
+            style="width: 100%;"
+          />
+        </div>
+        <div class="field" style="flex: 1.8;">
+          <NText depth="3" style="font-size: 12px;">命中信号（多选，不选=全部）</NText>
+          <NFlex :size="4" align="center" style="width: 100%;">
+            <NSelect
+              v-model:value="signalMatch"
+              :options="signalMatchOptions"
+              :z-index="10002"
+              style="width: 76px; flex: none;"
+            />
+            <NSelect
+              v-model:value="signalFilter"
+              multiple
+              clearable
+              filterable
+              :options="signalOptions"
+              :max-tag-count="2"
+              :consistent-menu-width="false"
+              :z-index="10002"
+              :placeholder="signalMatch === 'all' ? '需同时命中全部所选信号' : '命中任一所选信号即可'"
+              style="width: 100%; flex: 1;"
+            />
+          </NFlex>
         </div>
       </NFlex>
       <NText depth="3" style="font-size: 12px; display: block; margin-top: 6px;">
@@ -246,7 +411,10 @@ function pctVsSignal(r) {
     <div class="section">
       <NFlex justify="space-between" align="center">
         <NText strong>命中信号</NText>
-        <NText depth="3" style="font-size: 12px;">{{ visibleRows.length }} 条</NText>
+        <NFlex :size="8" align="center">
+          <NButton size="tiny" type="primary" ghost :disabled="!visibleRows.length" @click="exportExcel">导出Excel</NButton>
+          <NText depth="3" style="font-size: 12px;">{{ visibleRows.length }} 条</NText>
+        </NFlex>
       </NFlex>
       <NEmpty v-if="!visibleRows.length" description="尚无命中信号，设置条件后点击「开始扫描」" style="margin-top: 20px;" />
       <div v-else class="result-table">
@@ -259,6 +427,7 @@ function pctVsSignal(r) {
           <div class="rt-c num">最新价</div>
           <div class="rt-c num">相对信号</div>
           <div class="rt-c reasons">命中信号</div>
+          <div class="rt-c board">板块/概念</div>
           <div class="rt-c op">操作</div>
         </div>
         <div v-for="r in visibleRows" :key="`${r.code}|${r.kind}|${r.time}`" class="rt-row">
@@ -276,7 +445,7 @@ function pctVsSignal(r) {
             <NTooltip trigger="hover" :z-index="10002">
               <template #trigger>
                 <NTag size="small" :bordered="false" :type="r.score >= 7 ? 'error' : r.score >= 6 ? 'warning' : 'default'">
-                  {{ r.score }}/14
+                  {{ r.score }}/15
                 </NTag>
               </template>
               共振路数：{{ r.reasons }}
@@ -302,6 +471,15 @@ function pctVsSignal(r) {
               </template>
               {{ r.reasons }}
             </NTooltip>
+          </div>
+          <div class="rt-c board">
+            <NTooltip v-if="boardOf(r)" trigger="hover" :z-index="10002" style="max-width: 340px;">
+              <template #trigger>
+                <span class="reasons-ellipsis">{{ boardText(r) }}</span>
+              </template>
+              {{ (boardOf(r).industry || '—') + (boardOf(r).concepts && boardOf(r).concepts.length ? '\n概念：' + boardOf(r).concepts.join('、') : '') }}
+            </NTooltip>
+            <span v-else class="rt-sub">—</span>
           </div>
           <div class="rt-c op">
             <NButton size="tiny" quaternary type="info" @click="openKline(r)">K线</NButton>
@@ -412,6 +590,11 @@ function pctVsSignal(r) {
 .rt-c.reasons {
   flex: 1;
   min-width: 120px;
+}
+
+.rt-c.board {
+  flex: 0.7;
+  min-width: 110px;
 }
 
 .rt-c.op {

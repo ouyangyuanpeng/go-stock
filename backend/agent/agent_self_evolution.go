@@ -47,7 +47,26 @@ const (
 	maxRecentLearnings = 3
 	maxLearningLines   = 30
 	memoryHardLimit    = 80
-	recallMaxQuestions = 12
+	recallMaxQuestions = 5
+
+	// selfEvolutionMaxTokens 自进化层注入系统提示词的总预算（token 估算）。
+	// 先把 SOUL/MEMORY/LEARNINGS 收到预算内（减半顺序固定，与本轮召回无关），
+	// 召回只占用剩下的额度，避免不同问题把稳定文件层裁成不同字节。
+	selfEvolutionMaxTokens = 2500
+)
+
+// recallCacheEntry 向量召回结果单条缓存：相同归一化问题在 TTL 内跨轮复用，
+// 避免 ReAct 重试/重复提问时重复执行向量检索（10s 超时的检索会拖慢组装）。
+type recallCacheEntry struct {
+	question string
+	result   string
+	expire   time.Time
+}
+
+var (
+	recallCacheMu  sync.Mutex
+	recallCacheVal recallCacheEntry
+	recallCacheTTL = 60 * time.Second
 )
 
 // selfEvolutionMu 保护 .learnings/LEARNINGS.md 与 MEMORY.md 的并发写入。
@@ -95,6 +114,10 @@ func seedSoulIfMissing(rootDir string) {
 // 全部内容缺失时返回空字符串，不向系统提示词注入空段落。
 //
 // question 参数：当前用户问题，用于向量检索语义匹配；为空时跳过向量检索，直接走文件名扫描。
+//
+// 预算封顶：SOUL / MEMORY / LEARNINGS 先按 selfEvolutionMaxTokens 收束，且截断不看本轮召回。
+// 召回只使用剩余额度，避免「召回一长就把 SOUL 改短」导致同一份文件在不同问题上字节不同，
+// 从而打穿前缀缓存。返回值是稳定段 + 召回段，供仍需要整段文本的调用方使用。
 func buildSelfEvolutionPrompt(rootDir, question string) string {
 	defer func() {
 		if r := recover(); r != nil {
@@ -109,39 +132,75 @@ func buildSelfEvolutionPrompt(rootDir, question string) string {
 		return ""
 	}
 
+	// SOUL.md 不存在时先落盘内置种子（幂等，不覆盖用户自定义），再读取。
+	seedSoulIfMissing(rootDir)
+
+	stable, recall := buildSelfEvolutionParts(rootDir, question)
+	return stable + recall
+}
+
+// buildSelfEvolutionParts 把自进化层拆成稳定段和本轮召回。
+// 稳定段只依赖文件，相同文件内容下逐字相同；召回按问题变化，调用方应把它放在时间等易变段之后。
+func buildSelfEvolutionParts(rootDir, question string) (stable, recall string) {
+	if rootDir == "" {
+		rootDir = deepAgentRootDir()
+	}
+	if rootDir == "" || rootDir == "." {
+		return "", ""
+	}
+	seedSoulIfMissing(rootDir)
+
+	soul := loadSoul(rootDir)
+	memory := loadMemory(rootDir)
+	soulLines, memoryLines := maxSoulLines, maxMemoryLines
+	learnCount := maxRecentLearnings
+	stable = assembleSelfEvolutionPrompt(soul, soulLines, memory, memoryLines, learnCount, rootDir)
+	for estimateTokens(stable) > selfEvolutionMaxTokens {
+		switch {
+		case soulLines > 40:
+			soulLines /= 2
+		case memoryLines > 20:
+			memoryLines /= 2
+		case learnCount > 1:
+			learnCount--
+		default:
+			return stable, ""
+		}
+		stable = assembleSelfEvolutionPrompt(soul, soulLines, memory, memoryLines, learnCount, rootDir)
+	}
+	leftover := selfEvolutionMaxTokens - estimateTokens(stable)
+	recall = formatRecallSection(loadLastSessionRecallCached(rootDir, question), leftover)
+	return stable, recall
+}
+
+// assembleSelfEvolutionPrompt 拼装不随问题变化的自进化层（SOUL / MEMORY / LEARNINGS）。
+// learnings 按条数动态读取（mtime 缓存，零成本）。本轮召回不在这里，避免改变稳定前缀。
+func assembleSelfEvolutionPrompt(soul string, soulLines int, memory string, memoryLines int, learnCount int, rootDir string) string {
 	var sb strings.Builder
 	sb.WriteString("\n\n【自我进化层】\n")
 	hasContent := false
 
-	// SOUL.md 不存在时先落盘内置种子（幂等，不覆盖用户自定义），再读取。
-	seedSoulIfMissing(rootDir)
-
-	if soul := loadSoul(rootDir); soul != "" {
+	if soul != "" {
 		sb.WriteString("## 进化规则（SOUL.md，按优先级 P0→P6 执行）\n")
-		sb.WriteString(truncateLines(soul, maxSoulLines))
+		sb.WriteString(truncateLines(soul, soulLines))
 		sb.WriteString("\n")
 		hasContent = true
 	}
 
-	if memory := loadMemory(rootDir); memory != "" {
+	if memory != "" {
 		sb.WriteString("## 长期记忆（MEMORY.md，跨会话生效）\n")
-		sb.WriteString(truncateLines(memory, maxMemoryLines))
+		sb.WriteString(truncateLines(memory, memoryLines))
 		sb.WriteString("\n")
 		hasContent = true
 	}
 
-	if learnings := loadRecentLearnings(rootDir, maxRecentLearnings); learnings != "" {
-		sb.WriteString("## 最近经验（LEARNINGS.md）\n")
-		sb.WriteString(learnings)
-		sb.WriteString("\n")
-		hasContent = true
-	}
-
-	if recall := loadLastSessionRecall(rootDir, question); recall != "" {
-		sb.WriteString("## 历史相关经验\n")
-		sb.WriteString(recall)
-		sb.WriteString("\n")
-		hasContent = true
+	if learnCount > 0 {
+		if learnings := loadRecentLearnings(rootDir, learnCount); learnings != "" {
+			sb.WriteString("## 最近经验（LEARNINGS.md）\n")
+			sb.WriteString(learnings)
+			sb.WriteString("\n")
+			hasContent = true
+		}
 	}
 
 	if !hasContent {
@@ -151,6 +210,69 @@ func buildSelfEvolutionPrompt(rootDir, question string) string {
 	sb.WriteString("\n---\n")
 	sb.WriteString("**自进化约束**：以上规则与记忆必须在下一次行为中调用；不确定→查证（L1/L2/L3）；任务完成后会自动内省；新会话已回顾上次教训。\n")
 	return sb.String()
+}
+
+// formatRecallSection 把本轮召回收进剩余 token 额度。额度不够时整段省略，不回头改稳定段。
+func formatRecallSection(raw string, maxTokens int) string {
+	body := truncateToTokens(raw, maxTokens)
+	if body == "" {
+		return ""
+	}
+	return "\n\n【历史相关经验】\n" + body + "\n"
+}
+
+// truncateToTokens 按 token 估算截断，保留结尾标记。估算已在额度内时原样返回。
+func truncateToTokens(s string, maxTokens int) string {
+	s = strings.TrimSpace(s)
+	if s == "" || maxTokens <= 0 {
+		return ""
+	}
+	if estimateTokens(s) <= maxTokens {
+		return s
+	}
+	const marker = "\n... (已截断)"
+	runes := []rune(s)
+	lo, hi := 0, len(runes)
+	best := 0
+	for lo <= hi {
+		mid := (lo + hi) / 2
+		if estimateTokens(string(runes[:mid])+marker) <= maxTokens {
+			best = mid
+			lo = mid + 1
+		} else {
+			hi = mid - 1
+		}
+	}
+	if best == 0 {
+		return ""
+	}
+	return string(runes[:best]) + marker
+}
+
+// loadLastSessionRecallCached loadLastSessionRecall 的单条 TTL 缓存包装：
+// 相同归一化问题在 TTL 内跨轮复用召回结果，避免重复提问/ReAct 重试时
+// 重复执行向量检索（最长 10s 超时拖慢 sysPrompt 组装）。
+// 空召回不缓存（下次可能因向量库就绪而命中）。
+func loadLastSessionRecallCached(rootDir, question string) string {
+	if noSysPromptCache {
+		return loadLastSessionRecall(rootDir, question)
+	}
+	norm := strings.Join(strings.Fields(strings.ToLower(strings.TrimSpace(question))), " ")
+	if norm != "" {
+		recallCacheMu.Lock()
+		hit := recallCacheVal.result != "" && recallCacheVal.question == norm && time.Now().Before(recallCacheVal.expire)
+		recallCacheMu.Unlock()
+		if hit {
+			return recallCacheVal.result
+		}
+	}
+	result := loadLastSessionRecall(rootDir, question)
+	if result != "" && norm != "" {
+		recallCacheMu.Lock()
+		recallCacheVal = recallCacheEntry{question: norm, result: result, expire: time.Now().Add(recallCacheTTL)}
+		recallCacheMu.Unlock()
+	}
+	return result
 }
 
 // loadSoul 读取 SOUL.md 全量内容。文件不存在返回空字符串。

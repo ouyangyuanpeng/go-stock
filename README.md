@@ -3,6 +3,7 @@
 ![GitHub Release](https://img.shields.io/github/v/release/ArvinLovegood/go-stock?link=https%3A%2F%2Fgithub.com%2FArvinLovegood%2Fgo-stock%2Freleases&link=https%3A%2F%2Fgithub.com%2FArvinLovegood%2Fgo-stock%2Freleases)
 [![GitHub Repo stars](https://img.shields.io/github/stars/ArvinLovegood/go-stock?link=https%3A%2F%2Fgithub.com%2FArvinLovegood%2Fgo-stock)](https://github.com/ArvinLovegood/go-stock)
 [![star](https://gitee.com/arvinlovegood_admin/go-stock/badge/star.svg?theme=dark)](https://gitee.com/arvinlovegood_admin/go-stock)
+[![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/ArvinLovegood/go-stock)
 
 > 💡 本项目基于 [TRAE AI 编程工具](https://www.trae.cn/events/code-fission/4UX76S6Z6BRT?utm_source=copy_link&utm_medium=code_fission) 高效开发：通过此链接注册并登录 TRAE 桌面端，新用户可一次性获得 3,000 积分。
 
@@ -71,9 +72,9 @@
 ###  ✨ 简介
 - 本项目基于Wails和NaiveUI开发，结合AI大模型构建的股票分析工具。
 - 支持 A股/港股/美股行情、场内ETF基金搜索、基金自选与排行。
-- 内置 AI 智能体（React/PlanExecute/DeepAgents 三种模式）、150+ AI 数据工具、技能系统、MCP 扩展与浮动 AI 助手，支持视觉理解图片对话（截图问股/K线图分析）。
-- 支持 K线分析（复权切换/波浪理论/测量画框/13种绘图工具/成交量分布/神奇九转/自动背离）、分时与分笔成交、集合竞价、个股资金流向。
-- 支持市场资讯聚合、部委政策新闻、龙虎榜与游资动向识别、涨停梯队、异动监控、知识库与长期记忆、每日操作计划、交易日志、定时预警与飞书/钉钉推送。
+- 内置 AI 智能体（React/PlanExecute/DeepAgents 三种模式）、150+ AI 数据工具（含 5 个常驻选股工具）、技能系统、MCP 扩展与浮动 AI 助手，支持视觉理解图片对话（截图问股/K线图分析）。
+- 支持 K线分析（复权切换/波浪理论/测量画框内置 Volume Profile/13种绘图工具/成交量分布/神奇九转/自动背离）、15 路买卖点组合体系、SMI 区域信号、分时与分笔成交、集合竞价、个股资金流向。
+- 支持首页板块/概念资金流向图、自选股股东户数与筹码集中度、市场资讯聚合、部委政策新闻、龙虎榜与游资动向识别、涨停梯队、异动监控、知识库与长期记忆、每日操作计划、交易日志、定时预警与飞书/钉钉推送。
 - 支持复盘策略体系：每日复盘、盘前策略、提示词模板回测、推荐回测统计。
 - 本项目仅供娱乐，不喜勿喷，AI分析股票结果仅供学习研究，投资有风险，请谨慎使用。
 - 开发环境主要基于Windows10+，其他平台未测试或功能受限。
@@ -83,11 +84,13 @@
 - [小白设置页面使用说明](docs/小白设置页面使用说明.md)
 - [快速开始指南](docs/快速开始指南.md)
 - [go-stock 使用手册（完整功能）](docs/go-stock使用手册.md)
-- 专题文档：[后台买卖点信号监控](docs/后台买卖点信号监控.md) | [合约行情功能说明](docs/合约行情功能说明.md) | [OKX 自动交易参数详解](docs/OKX自动交易设置参数详解.md) | [2026.11 新功能说明](docs/2026.11新功能介绍与使用说明.md)
+- 专题文档：[后台买卖点信号监控](docs/后台买卖点信号监控.md) | [合约行情功能说明](docs/合约行情功能说明.md) | [OKX 自动交易参数详解](docs/OKX自动交易设置参数详解.md) | [2026.10-11 新增功能说明](docs/2026.10-11新增功能说明.md) | [2026.11 新功能说明](docs/2026.11新功能介绍与使用说明.md) | [Agent 常驻选股工具](docs/Agent常驻选股工具使用说明.md)
 
 ### 📦 立即体验
 [//]: # (- 安装版：[go-stock-amd64-installer.exe]&#40;https://github.com/ArvinLovegood/go-stock/releases&#41;)
 - 绿色版：[go-stock-windows-amd64.exe](https://github.com/ArvinLovegood/go-stock/releases)
+- Windows 压缩版：[go-stock-windows-amd64.zip / go-stock-windows-arm64.zip](https://github.com/ArvinLovegood/go-stock/releases)，解压后运行其中的 exe。
+- Linux 压缩版：[go-stock-linux-amd64.zip / go-stock-linux-arm64.zip](https://github.com/ArvinLovegood/go-stock/releases)，解压后运行（如无法执行请先 `chmod +x go-stock-linux-*`）。
 - MACOS绿色版：[go-stock-darwin-universal](https://github.com/ArvinLovegood/go-stock/releases)
 
 [//]: # (- MACOS安装版：[go-stock-darwin-universal.pkg]&#40;https://github.com/ArvinLovegood/go-stock/releases&#41;)
@@ -100,15 +103,19 @@
 | [Ollama](https://ollama.com/) | ✅ | 本地大模型运行平台                                                                                                                                                                                                                                                         |
 | [LMStudio](https://lmstudio.ai/) | ✅ | 本地大模型运行平台                                                                                                                                                                                                                                                         |
 | [AnythingLLM](https://anythingllm.com/) | ✅ | 本地知识库                                                                                                                                                                                                                                                             |
-| [DeepSeek](https://www.deepseek.com/) | ✅ | deepseek-reasoner,deepseek-chat |
-| [智谱AI](https://open.bigmodel.cn/) | ✅ | GLM 系列模型，含 GLM Coding Plan |
-| [字节豆包(火山引擎)](https://www.volcengine.com/) | ✅ | 豆包系列，含 Ark Plan/Coding 套餐 |
-| [阿里云百炼](https://dashscope.aliyun.com/) | ✅ | 通义千问系列，含 Token Plan/Coding Plan |
-| [Moonshot](https://platform.moonshot.cn/) | ✅ | 月之暗面 Kimi |
-| [腾讯混元](https://hunyuan.cloud.tencent.com/) | ✅ | 腾讯混元大模型 |
-| [讯飞星火](https://xinghuo.xfyun.cn/) | ✅ | 科大讯飞星火认知大模型 |
-| [MiniMax](https://www.minimaxi.com/) | ✅ | MiniMax 大模型 |
+| [DeepSeek](https://www.deepseek.com/) | ✅ | deepseek-flash / deepseek-v4-pro（deepseek-chat、deepseek-reasoner 已于 2026.07 退役） |
+| [智谱AI](https://open.bigmodel.cn/) | ✅ | GLM 系列模型（GLM-5.4 等），含 GLM Coding Plan |
+| [字节豆包(火山引擎)](https://www.volcengine.com/) | ✅ | 豆包系列（Seed Evolving/2.0 等），含 Ark Plan/Coding 套餐 |
+| [阿里云百炼](https://dashscope.aliyun.com/) | ✅ | 通义千问系列（Qwen3.8 等），含 Token Plan/Coding Plan |
+| [Moonshot](https://platform.kimi.com/) | ✅ | 月之暗面 Kimi（K3/K3.1 Pro；K2 系列 2026.12 退役） |
+| [腾讯混元](https://hunyuan.cloud.tencent.com/) | ✅ | 腾讯混元大模型，含 TokenHub Hy4 系列与 Token Plan/Coding Plan |
+| [讯飞星火](https://xinghuo.xfyun.cn/) | ✅ | 星火认知大模型，含星火X系列（X2.6）与星辰MaaS |
+| [MiniMax](https://platform.minimaxi.com/) | ✅ | MiniMax 大模型（M3/M3.1-Flash，api.minimax.cn），含 M Plan |
 | [小米MiMo](https://www.xiaomimimo.com/) | ✅ | 小米 MiMo，含 TokenPlan 套餐                                                                                                                                                                                                                                   |
+| [Google Gemini](https://ai.google.dev/gemini-api/docs) | ✅ | 原生 Gemini API 接入（Gemini 4 Argon/Hydrogen 等） |
+| [ModelScope 魔搭](https://modelscope.cn/) | ✅ | API-Inference 免费额度推理 |
+| [Groq](https://groq.com/) | ✅ | 超低延迟推理平台 |
+| [腾讯云TokenHub](https://cloud.tencent.com/product/tokenhub) | ✅ | 一站式大模型网关（混元/DeepSeek/GLM/Kimi 等），含 Token Plan/Coding Plan |
 | [大模型聚合平台](https://cloud.siliconflow.cn/i/foufCerk) | ✅ | 如：[硅基流动](https://cloud.siliconflow.cn/i/foufCerk)，[火山方舟](https://www.volcengine.com/experience/ark?utm_term=202502dsinvite&ac=DSASUQY5&rc=IJSE43PZ) |
 
 ### <span style="color: #568DF4;">各位亲爱的朋友们，如果您对这个项目感兴趣，请先给我一个<i style="color: #EA2626;">star</i>吧，谢谢！</span>💕
@@ -133,6 +140,8 @@
 |-----------------|----|----------------------------------------------------------------------------------------------------------|
 | AI 输出完整性与 K 线体验升级 | ✅ | 输出截断自动续写、流中断提示、K线名称自动补全、拼音首字母与快捷搜索（2026.10 - 2026.11） |
 | 全市场与 MASS 预警扫描 | ✅ | 15 路指标组合体系 + SMI 区域信号（日K扩展满分 19 路，含 BIAS/K线形态/获利盘/多周期共振）、全市场信号扫描（板块/概念过滤）、MASS 反转预警扫描与 Excel 导出（2026.11） |
+| 首页资金流向看板 | ✅ | 板块/概念资金流向并排对比、排名/趋势双视图、播放回放、成分股下钻、可折叠（2026.11） |
+| 自选股筹码数据 | ✅ | 股东户数、环比、筹码集中度，月度本地缓存，卡片与表格双展示（2026.11） |
 | 合约行情与 OKX 自动交易 | ✅ | 永续合约榜单与衍生指标、OKX 模拟盘/实盘信号自动下单、趋势扫描与趋势跟随自动调池（2026.10） |
 | 后台买卖点信号监控 | ✅ | 股票/OKX 双池常驻监控、按票多周期、指标组合模式（score/any/all 自选路由）、板块/概念过滤、快捷指数切换、系统/飞书/钉钉/语音提醒、信号流水与收益统计（2026.09 - 2026.11） |
 | AI 视觉理解（图片对话） | ✅ | 截图问股/K线图分析，上传/粘贴/URL多方式输入，多模型自动适配（2026.09） |
@@ -167,6 +176,56 @@
 | 不再强制依赖Chrome浏览器 | ✅  | 默认使用edge浏览器抓取新闻资讯                                                                                        |
 
 ## 👀 更新日志
+### 2026.12.06 修复 Google Gemini 预设地址、更新内置模型参数、修复 DeepAgents 的 system role 报错
+- Google Gemini 预设由 OpenAI 兼容路径改为原生 `https://generativelanguage.googleapis.com`；已保存的旧配置也会自动剥离 `/v1beta/openai` 后缀，避免原生 genai 客户端重复拼接版本号导致 404
+- 内置模型表按 Gemini API 实测补齐 3.5/3.6/3.7/3.8 Flash、4 Carbon/Hydrogen/Neon、Omni、Image/TTS 等最新模型的上下文与输出上限；修正 Gemini 4 Argon/Carbon 输出上限（128K→32K，避免 400）与 2.5 Pro 上下文（2M→1M），并兼容 `models/` 前缀的模型名
+- 修复 DeepAgents 使用 Gemini 时报 `Role 'system' is not supported` 的问题：原生 Gemini API 的 contents 不接受 system role，而 eino 组件只转换首条 system 消息；现统一合并全部 system 消息为 systemInstruction，DeepAgents 等多系统提示场景不再报 400
+- 修复 Gemini 下 `Duplicate function declaration found: search` 的问题：多台 MCP 服务器可能暴露同名工具（如 search 同时来自 BiRun 与 websearch-mcp），原生 Gemini API 要求工具名唯一；现按名去重（保留首次出现的工具）并记录日志
+
+### 2026.12.06（v2026.12.06.2-release）更新通知 Markdown 渲染、菜单响应修复与前端构建优化
+- **更新通知按 Markdown 显示**：自动更新下载进度、发现新版本、需要管理员权限等通知中的 Release Notes 不再显示 `#`、`-` 等原始标记，改为渲染标题/列表/链接的安全 Markdown（经 DOMPurify 消毒），并兼容明暗主题
+- **修复菜单点击无响应**：因路由按需加载导致承接菜单切换事件的页面未挂载、`EventsOn` 监听缺失，股票/市场/基金/研究四个页面的菜单点击无响应；这四个页面恢复静态加载，其余页面保留按需加载
+- **前端构建优化**：第三方库按 echarts / naive-ui / 编辑器 / highlight.js 拆分为独立 chunk，主包从约 7.9MB 降至约 2.4MB，构建告警消除
+
+### 2026.12.06 提示词模板回测支持用户模板归因、启动速度大幅优化
+- **用户提示词模板纳入回测归因**：新增 `user_prompt_id` 维度，生成推荐时按提问内容自动快照用户模板 ID；同一条回测行可同时归入「模型系统Prompt」与「模型用户Prompt」两类模板并独立统计，修复用户模板（如 v7 超短线）回测弹窗无数据的问题
+- **模板归因回填 + 回测缺口补跑**：提示词模板页新增「回填历史模板归因」按钮，按提示词内容幂等补齐历史推荐/回测记录缺失的系统/用户模板归因（只填空缺不覆盖），并可一键补跑 3/5/10/20/30 日各持有期缺失的回测
+- **回测去重键修正**：去重键加入用户模板维度，避免不同用户模板配同一系统提示词、同股同日推荐被错误折叠
+- **启动速度大幅优化**：修复 GORM 对 `AiRecommendBacktest`（约 1.3G/9 万行）与 `AiRecommendStocks`（约 360M）因 `size` 标签与 SQLite text 列元数据冲突导致的反复整表重建，`db.Init()` 从约 2 分钟降至约 170ms（约 640 倍）；同时清理重复的 AutoMigrate 注册
+- 详见 [CHANGELOG-2026.12.md](docs/CHANGELOG-2026.12.md) 与 [2026.12 新功能介绍与使用说明](docs/2026.12新功能介绍与使用说明.md)
+
+### 2026.11.28 AI 平台预设与内置模型元数据刷新
+- AI 平台预设地址与各官方文档核对同步：MiniMax 迁移至 `api.minimax.cn/v1`；移除已停服的零一万物（2026.09.03 起）；Azure OpenAI 改用新版 v1 端点；讯飞新增星火X系列与星辰MaaS 入口；腾讯云 Token Plan 个人版改用 TokenHub 专属地址；新增 Google Gemini（OpenAI 兼容）、ModelScope 魔搭、Groq 预设
+- 内置模型元数据更新至 2026.11，新增 GLM-5.4（1M/128K）、GPT-6.2 Astra/Sol（1.05M/128K）、Gemini 4 Argon（统一 1M 窗口）、Kimi K3.1 Pro（1M）、Qwen3.8-Flash（1M/128K）、MiniMax M3.1-Flash 正式版、豆包 Seed Evolving/2.0（1M/256K）、腾讯混元 Hy4（1M/64K）、讯飞星火 X2.6（1M/128K）的上下文窗口与输出上限
+- 新增 AI 配置的默认模型由 `deepseek-reasoner` 改为 `deepseek-flash`（deepseek-chat/deepseek-reasoner 已于 2026.07.24 退役）
+
+### 2026.11.25 首页资金流向排名视图、K 线测量 Volume Profile 与常驻选股工具
+- 首页板块/概念资金流向图新增「排名 / 趋势」双视图：排名视图用发散条形展示净流入 Top10 与净流出 Top10，点击条形直接聚焦该标的日内趋势，解决多折线拥挤问题
+- K 线测量画框内置 Volume Profile：框内按价格档绘制成交量分布，红色买量 + 绿色卖量拼接，品红 POC 虚线与价格标签、青色 VAH/VAL 虚线，测量框按涨跌区分配色
+- 5 个选股工具（`SearchStockByIndicators` / `FilterStocks` / `SearchBk` / `SearchETF` / `HotStrategyTable`）转为跨领域常驻，模糊问题也能自动选股；新增《Agent 常驻选股工具使用说明》
+- 新增《2026.10-11 新增功能说明》汇总文档（[docs/2026.10-11新增功能说明.md](docs/2026.10-11新增功能说明.md)）
+
+### 2026.11.24 首页新增板块/概念资金流向图
+- 首页「大盘分析」下方新增板块与概念资金流向并排对比图，可折叠且状态本地记忆
+- 默认展示最近一个交易日（周末/节假日自动回退）；仅在 A 股交易时间内每分钟刷新，收盘后停止请求
+- 资金流向组件新增紧凑模式，首页隐藏播放栏与 Top20 表格，仅保留图表与日期/刷新/视图切换
+- 修复 App 主内容区、全部合约页签、研究页签面板纵向滚动被裁剪的问题
+
+### 2026.11.23 自选股新增股东户数与筹码集中度
+- 自选卡片与「全部」表格新增 A 股股东户数、较上期环比、筹码集中度与完整报告期日期
+- 环比颜色改为红增绿减：户数增加（筹码分散）显红，户数减少（筹码集中）显绿
+- 股东数据按自然月 localStorage 缓存，跨月自动失效重拉，历史月份缓存自动清理，按每批 8 只限流拉取
+- 股票卡片重构：大字价格 + 涨跌幅、高/低/昨收/今开一行四列、股东数据单行展示，低频操作收进「更多」菜单
+- 分组页签切换提速：先渲染本地列表，行情异步批量填充并显示骨架卡片；页签面板改为 `show:lazy` 常驻，切回秒显
+
+### 2026.10.02 - 2026.10.31 合约交易、信号监控与 AI 助手阶段性更新
+- **合约行情**：新增永续合约独立菜单与 K 线（`bn:` / `bt:` / `ok:` 前缀），接入合约榜单、衍生指标与 AI 工具；合约代理独立成档
+- **OKX 自动交易**：模拟盘/实盘双实例、交易所侧 TPSL 条件单与孤儿单清理、下单四道闸（方向模式/大势门控/单日限笔数/最低止盈收益率）、名义价值下单、满仓换仓腾槽、反手开仓分数门槛、Mass Index 反转闸门
+- **趋势扫描与调池**：全市场永续趋势扫描，结果一键入池；趋势跟随自动调池（5 入 3 出滞回、暂留池中不动仓、独立总闸）
+- **信号监控**：信号监控引擎与面板增强，扫描间隔热更新；新增全市场信号扫描、信号行情列与定制版构建；MA144 趋势过滤与 OKX 池 15 分钟周期
+- **AI 助手**：多会话管理/搜索、会话重命名/置顶、导出 Markdown、系统桌面通知；DeepSeek 联网搜索与网页抓取；AI 总结支持中断；内置模型上下文窗口更新
+- **稳定性与体验**：崩溃转储与生命周期埋点、数据目录不可写启动闪退修复、应用内更新一键重启、全局/合约代理作用范围、广场主备域名自动回退、赞助码校验与 VIP 权益口径统一、回测改用平均超额收益
+
 ### 2026.11.22 股票管理体验优化与赞助码 v2
 - AI 推荐股票列表与每日操作计划自动过滤已删除（软删除）的关注股票，列表不再出现已移除标的
 - 股票成本、数量、提醒价格等输入框支持一键清空；成本与数量修改改用安全数值转换与异步任务队列，避免无效输入导致状态错乱

@@ -8,6 +8,7 @@ import (
 	assistantweb "go-stock/ai-assistant-web"
 	"go-stock/backend/apppath"
 	"go-stock/backend/data"
+	"go-stock/backend/data/sponsor"
 	"go-stock/backend/db"
 	log "go-stock/backend/logger"
 	"go-stock/backend/machineid"
@@ -31,6 +32,21 @@ import (
 	"github.com/wailsapp/wails/v2/pkg/options/mac"
 	"github.com/wailsapp/wails/v2/pkg/options/windows"
 	"github.com/wailsapp/wails/v2/pkg/runtime"
+
+	"go-stock/backend/data/futures"
+
+	// 业务子包向 data 注册钩子与 AI 工具处理器（data.*Hooks），
+	// 须保证被链接进程序，否则 OpenAI 直连模式下对应工具不会被注册。
+	_ "go-stock/backend/data/eastmoney"
+	_ "go-stock/backend/data/fund"
+	_ "go-stock/backend/data/kline"
+	_ "go-stock/backend/data/llm"
+	markdownapi "go-stock/backend/data/markdown"
+	_ "go-stock/backend/data/news"
+	_ "go-stock/backend/data/signal"
+	stockapi "go-stock/backend/data/stock"
+	_ "go-stock/backend/data/tdx"
+	_ "go-stock/backend/data/tools"
 )
 
 //go:embed frontend/dist
@@ -99,8 +115,8 @@ func main() {
 	// 数据目录不再依赖进程工作目录：macOS 双击 .app 启动时 cwd 为只读的 "/"
 	checkDir(apppath.DataDir())
 	machineid.Init(BuildKey)
-	data.SponsorDecryptKeyHex = BuildKey
-	data.SetAppIcon(icon)
+	sponsor.SponsorDecryptKeyHex = BuildKey
+	markdownapi.SetAppIcon(icon)
 	db.Init("")
 	go func() {
 		AutoMigrate()
@@ -109,7 +125,7 @@ func main() {
 	// 每笔持仓止盈止损监控守护协程（幂等；未开启开关时空转，10 秒一次仅读配置）
 	// 定制版本（-tags custom）不含 OKX/合约功能，不启动该守护
 	if !CustomBuild {
-		data.StartOKXTPSLMonitor()
+		futures.StartOKXTPSLMonitor()
 	}
 
 	//db.Dao.Model(&data.Group{}).Where("id = ?", 0).FirstOrCreate(&data.Group{
@@ -120,11 +136,6 @@ func main() {
 	log.SugaredLogger.Infof("starting... pid=%d ppid=%d startTime=%s", os.Getpid(), os.Getppid(), time.Now().Format("2006-01-02 15:04:05"))
 	log.SugaredLogger.Infof("version: %s  commit: %s", Version, VersionCommit)
 	//log.SugaredLogger.Infof("build key: %s", BuildKey)
-
-	// 程序启动时预缓存东财 Cookie
-	//go func() {
-	//	cacheCookies("https://push2his.eastmoney.com/api/qt/stock/kline/get")
-	//}()
 
 	// Create an instance of the app structure
 	app := NewApp()
@@ -280,16 +291,6 @@ func parentPIDFromArgs() (int, bool) {
 	return 0, false
 }
 
-func cacheCookies(url string) {
-	log.SugaredLogger.Info("预缓存东财 Cookie...")
-	_, err := data.FetchEastMoneyCookiesViaChromedp("", 3*time.Minute, url)
-	if err != nil {
-		log.SugaredLogger.Warnf("预缓存东财 Cookie 失败：%v", err)
-	} else {
-		log.SugaredLogger.Info("东财 Cookie 预缓存完成")
-	}
-}
-
 func updateMultipleModel() {
 	oldSettings := &models.OldSettings{}
 	db.Dao.Model(oldSettings).First(oldSettings)
@@ -320,7 +321,6 @@ func AutoMigrate() {
 	db.Dao.AutoMigrate(&models.StockInfoHK{})
 	db.Dao.AutoMigrate(&models.StockInfoUS{})
 	db.Dao.AutoMigrate(&data.FollowedFund{})
-	db.Dao.AutoMigrate(&data.FollowedStock{})
 	db.Dao.AutoMigrate(&data.FundBasic{})
 	db.Dao.AutoMigrate(&models.PromptTemplate{})
 	db.Dao.AutoMigrate(&data.Group{})
@@ -350,8 +350,8 @@ func AutoMigrate() {
 	db.Dao.AutoMigrate(&models.DailyOperationPlan{})
 	db.Dao.AutoMigrate(&models.DailyReview{})
 	db.Dao.AutoMigrate(&models.MorningStrategy{})
-	db.Dao.AutoMigrate(&models.PromptBacktestTask{})
-	db.Dao.AutoMigrate(&models.PromptBacktestPick{})
+	// PromptBacktestTask / PromptBacktestPick 已由 db.Init() 内的 db.AutoMigrate() 同步迁移，
+	// 此处不再重复注册。
 	db.Dao.AutoMigrate(&models.SignalRecord{})
 
 	//updateMultipleModel()
@@ -442,8 +442,8 @@ func updateBasicInfo() {
 	config := data.GetSettingConfig()
 	if config.UpdateBasicInfoOnStart {
 		//更新基本信息
-		go data.NewStockDataApi().GetStockBaseInfo()
-		go data.NewStockDataApi().GetIndexBasic()
+		go stockapi.NewStockDataApi().GetStockBaseInfo()
+		go stockapi.NewStockDataApi().GetIndexBasic()
 	}
 }
 
@@ -526,7 +526,7 @@ func checkDir(dir string) {
 		// 正式密钥只经 ldflags（-X main.BuildKey=...）注入，不落仓库；缺失时只能用占位密钥，
 		// 此时赞助码必然校验失败（历史上表现为"Windows 能验证、mac 不能"，因为 mac 走 CI）。
 		// 这里显式告警，避免发布出一个赞助码不可用的包。
-		BuildKey = data.DefaultSponsorAESKeyHex
+		BuildKey = sponsor.DefaultSponsorAESKeyHex
 		log.SugaredLogger.Warnf("BuildKey 未注入，已回退到占位密钥，赞助码校验将失败；" +
 			"正式发布请使用 -ldflags \"-X main.BuildKey=...\" 构建")
 	}

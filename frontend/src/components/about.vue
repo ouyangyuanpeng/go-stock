@@ -5,6 +5,8 @@ import {h, computed, nextTick, onBeforeUnmount, onMounted, ref} from 'vue';
 import {CheckUpdate, GetConfig, GetVersionInfo,GetEffectiveSponsorVip,GetUserManual,OpenURL,RestartAsAdmin} from "../../wailsjs/go/main/App";
 import {EventsOff, EventsOn,Environment} from "../../wailsjs/runtime";
 import {NAvatar, NButton, NTree, useNotification,NText} from "naive-ui";
+import {renderMarkdown} from '../markdown';
+import { getEffectiveVip } from '../utils/vipStatus';
 import { zhCN } from 'date-fns/locale';
 const updateLog = ref('');
 const versionInfo = ref('');
@@ -128,8 +130,9 @@ const onTreeSelect = (keys) => {
   if (keys.length) scrollToHeading(keys[0])
 }
 
-const slugifyHeading = (text) => {
-  return text
+// md-editor-v3 的 mdHeadingId 回调入参为 { text, level, index } 对象，解构取 text
+const slugifyHeading = ({ text }) => {
+  return String(text ?? '')
     .trim()
     .replace(/[^\w\u4e00-\u9fff]/g, '-')
     .replace(/-+/g, '-')
@@ -192,7 +195,7 @@ onMounted(() => {
   });
 
   // 以「当前是否生效」为准展示，与 K线分析 / AI助手 等功能的门控同源
-  GetEffectiveSponsorVip().then((res) => {
+  getEffectiveVip().then((res) => {
     const lvl = Number(res?.vipLevel ?? 0);
     vipLevel.value = Number.isNaN(lvl) ? 0 : lvl;
     vipActive.value = !!res?.active;
@@ -240,12 +243,8 @@ EventsOn("updateVersion",async (msg) => {
         }),
     title: '发现新版本: ' + msg.tag_name,
     content: () => {
-      return h('div', {
-        style: {
-          'text-align': 'left',
-          'font-size': '14px',
-        }
-      }, { default: () => msg.commit?.message })
+      // 优先展示 Release 说明（body），并渲染其 Markdown 格式
+      return renderMarkdown(msg.body || msg.commit?.message, { 'font-size': '14px' })
     },
     duration: 5000,
     meta: "发布时间:"+formattedDate,
@@ -316,12 +315,11 @@ EventsOn("updateNeedAdmin", (msg) => {
         }),
     title: '更新需要管理员权限',
     content: () => {
-      return h('div', {
-        style: {
-          'text-align': 'left',
-          'font-size': '14px',
-        }
-      }, { default: () => '新版本 ' + (msg.version || '') + ' 下载完成，但自动替换文件需要管理员权限。请以管理员身份重启程序后再次检查更新。' })
+      const children = [h('div', { style: { 'margin-bottom': '8px' } }, {
+        default: () => '新版本 ' + (msg.version || '') + ' 下载完成，但自动替换文件需要管理员权限。请以管理员身份重启程序后再次检查更新。'
+      })]
+      if (msg?.message) children.push(renderMarkdown(msg.message, { 'font-size': '13px' }))
+      return h('div', { style: { 'text-align': 'left', 'font-size': '14px' } }, { default: () => children })
     },
     duration: 15000,
     action: () => {
@@ -349,7 +347,7 @@ EventsOn("updateNeedAdmin", (msg) => {
             <div class="hero-title">
               <n-gradient-text type="info" :size="34" class="app-name">go-stock</n-gradient-text>
               <n-tag v-if="versionInfo" :bordered="false" type="success" size="small" round>
-                v{{versionInfo}}
+                {{versionInfo}}
               </n-tag>
               <n-tag v-if="vipLevel > 0" :bordered="false" :type="vipActive ? 'warning' : 'error'" size="small" round>
                 VIP{{vipLevel}}{{ vipActive ? '' : ' 未生效' }}

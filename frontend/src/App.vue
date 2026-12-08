@@ -38,6 +38,8 @@ import {Prompt, ReportAnalytics, ReportMoney, ReportSearch, TrendingUp} from "@v
 import {LocalFireDepartmentRound} from "@vicons/material";
 import {AppsList20Regular, BoxSearch20Regular,SlideHide24Filled, CommentNote20Filled} from "@vicons/fluent";
 import {FireFilled, MoneyCollectOutlined, NotificationFilled, StockOutlined} from "@vicons/antd";
+import {renderMarkdown} from './markdown';
+import { getEffectiveVip } from './utils/vipStatus'
 
 
 
@@ -92,9 +94,10 @@ function formatSpeed(bps) {
 function renderDownloadContent() {
   const children = []
   if (downloadState.value.message) {
-    children.push(h('div', {
-      style: { 'margin-bottom': '8px', 'color': '#999', 'font-size': '12px', 'white-space': 'pre-wrap', 'max-height': '120px', 'overflow': 'hidden' }
-    }, { default: () => downloadState.value.message }))
+    // Release Notes 是 Markdown，渲染成标题/列表/链接而不是原始标记文本
+    children.push(renderMarkdown(downloadState.value.message, {
+      'color': '#999', 'margin-bottom': '8px', 'max-height': '160px'
+    }))
   }
   children.push(h(NProgress, {
     type: 'line',
@@ -178,7 +181,7 @@ function getDiscreteMessage() {
 }
 async function refreshEffectiveVip() {
   try {
-    const r = await GetEffectiveSponsorVip()
+    const r = await getEffectiveVip()
     const active = !!r?.active
     const lvl = Number(r?.vipLevel ?? 0)
     vipLevel.value = active && !Number.isNaN(lvl) ? lvl : 0
@@ -976,6 +979,29 @@ const menuOptions = ref([
                     to: {
                       name: 'research',
                       query: {
+                        name:"通达信异动",
+                      },
+                    },
+                    onClick: () => {
+                      activeKey.value = 'research'
+                      setTimeout(() => {
+                        EventsEmit("changeResearchTab", {ID: 2, name: '通达信异动'})
+                      }, 100)
+                    },
+                  },
+                  {default: () => '通达信异动'}
+              ),
+          key: 'tdxUnusual',
+          icon: renderIcon(FlashOutline),
+        },
+        {
+          label: () =>
+              h(
+                  RouterLink,
+                  {
+                    to: {
+                      name: 'research',
+                      query: {
                         name:"涨停梯队",
                       },
                     },
@@ -1569,16 +1595,39 @@ onMounted(() => {
     })
     EventsOn("newsPush", (data) => {
       //console.log(data)
+      // 异动类通知（携带 lines，如通达信异动每条一行）：不折行，卡片宽度自适应最长一行，限高滚动；
+      // 新闻类通知（财联社/新浪/外媒/格隆汇等）：固定 480px 宽度折行，避免长文撑满整屏
+      const hasLines = Array.isArray(data.lines) && data.lines.length > 0
+      const renderContent = (color, source) => () => {
+        const baseStyle = hasLines
+            ? {
+              "text-align": "left",
+              "font-size": "14px",
+              "color": color,
+              "white-space": "pre",
+              "max-height": "260px",
+              "overflow": "auto",
+            }
+            : {
+              "text-align": "left",
+              "font-size": "14px",
+              "color": color,
+              "white-space": "pre-line",
+              "max-width": "480px",
+            }
+        if (hasLines) {
+          const lineColor = (trend) => trend === 1 ? "#ef4444" : trend === -1 ? "#22c55e" : color
+          return h('div', {style: baseStyle, "data-widen": "1"},
+            {default: () => data.lines.map(l => h('div', {style: {"white-space": "pre", "color": lineColor(l.trend)}}, {default: () => l.text}))})
+        }
+        return h('div', {style: baseStyle}, {default: () => data.content})
+      }
       if(data.isRed){
         notification.create({
           //type:"error",
          // avatar: () => h(NIcon,{component:Notifications,color:"red"}),
           title: data.time,
-          content: () => h('div',{type:"error",style:{
-              "text-align":"left",
-              "font-size":"14px",
-              "color":"#f67979"
-            }}, { default: () => data.content }),
+          content: renderContent("#f67979"),
           meta: () => h(NText,{type:"warning"}, { default: () => data.source}),
           duration:1000*40,
         })
@@ -1587,11 +1636,7 @@ onMounted(() => {
           //type:"info",
           //avatar: () => h(NIcon,{component:Notifications}),
           title: data.time,
-          content: () => h('div',{type:"info",style:{
-            "text-align":"left",
-              "font-size":"14px",
-              "color": data.source==="go-stock"?"#F98C24":"#549EC8"
-            }}, { default: () => data.content }),
+          content: renderContent(data.source==="go-stock"?"#F98C24":"#549EC8"),
           meta: () => h(NText,{type:"warning"}, { default: () => data.source}),
           duration:1000*30 ,
         })
@@ -1801,6 +1846,15 @@ onMounted(() => {
   </n-config-provider>
 </template>
 <style>
+/* 通知卡片默认固定宽度（新闻/复盘/提醒等）；
+   异动类通知（内容带 data-widen 标记，如通达信异动每条一行）保持按最长一行自适应 */
+.n-notification-container .n-notification {
+  width: 480px !important;
+  max-width: calc(100vw - 48px);
+}
+.n-notification-container .n-notification:has([data-widen="1"]) {
+  width: max-content !important;
+}
 .app-shell,
 .app-config-provider,
 .app-layout {

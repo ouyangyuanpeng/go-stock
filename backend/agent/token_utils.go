@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"go-stock/backend/data"
+	toolsapi "go-stock/backend/data/tools"
 	"go-stock/backend/logger"
 	"strings"
 	"unicode"
@@ -131,27 +132,49 @@ func getMaxInputTokens(contextWindow, outputMaxTokens int) int {
 // 子 Agent 都会携带整套工具），必须在上下文预算中扣除，否则系统会高估可用空间，
 // 导致 DeepAgents/React 长工具链在真正溢出前得不到正确裁剪。
 func estimateToolsTokens(ts []tool.BaseTool) int {
-	if len(ts) == 0 {
-		return 0
-	}
 	total := 0
 	for _, t := range ts {
-		if t == nil {
-			continue
-		}
-		info, err := t.Info(nil)
-		if err != nil || info == nil {
-			continue
-		}
-		if data, err := sonic.Marshal(info); err == nil {
-			total += estimateTokens(string(data))
-		} else {
-			// Marshal 失败时的保守估算：工具名 + 描述 + 参数 schema 大致开销
-			total += estimateTokens(info.Name) + estimateTokens(info.Desc) + 50
-		}
-		total += 16 // 每个工具的 JSON 包装/分隔开销
+		total += toolSchemaTokens(t)
 	}
 	return total
+}
+
+// toolSchemaTokens 估算单个工具 schema 的 token 占用；nil 或 Info 失败时返回 0。
+func toolSchemaTokens(t tool.BaseTool) int {
+	if t == nil {
+		return 0
+	}
+	info, err := t.Info(nil)
+	if err != nil || info == nil {
+		return 0
+	}
+	return toolInfoTokens(info)
+}
+
+// toolInfoTokens 估算已解析工具 schema（*schema.ToolInfo）的 token 占用。
+func toolInfoTokens(info *schema.ToolInfo) int {
+	var n int
+	if data, err := sonic.Marshal(info); err == nil {
+		n = estimateTokens(string(data))
+	} else {
+		// Marshal 失败时的保守估算：工具名 + 描述 + 参数 schema 大致开销
+		n = estimateTokens(info.Name) + estimateTokens(info.Desc) + 50
+	}
+	return n + 16 // 每个工具的 JSON 包装/分隔开销
+}
+
+// getToolsTokenBudget 计算单轮请求中工具 schema 可占用的 token 上限（估算口径）。
+//
+// React/PlanExecute 每轮把全部工具 schema 注入提示词，预算 = 上下文窗口扣减输出预留
+// （API 约束 input + max_tokens ≤ 上下文）、系统提示与对话内容预留后，再乘安全系数；
+// 公式与预留值见 toolsapi.ToolTokenBudget（与老链路共用，避免两处口径漂移）。
+func getToolsTokenBudget(aiConfig data.AIConfig) int {
+	contextWindow := resolveContextWindow(aiConfig)
+	if contextWindow <= 0 {
+		contextWindow = defaultContextWindow
+	}
+	outputMaxTokens := resolveOutputMaxTokens(aiConfig, contextWindow)
+	return toolsapi.ToolTokenBudget(contextWindow, outputMaxTokens)
 }
 
 // estimateToolInfosTokens 估算已解析的工具 schema（[]*schema.ToolInfo）的 token 占用。
@@ -241,6 +264,8 @@ func trimToolResult(ctx context.Context, content string, maxTokens int) string {
 		return content
 	}
 	metaLines, body := splitToolMetadataPrefix(content)
+	// 先无损压缩（Markdown 表 → CSV、JSON 去空白）。多数行情表压完即落在预算内，不必再截断。
+	body = compactToolResultBody(body)
 	metaPrefix := joinToolMetadataAndBody(metaLines, "")
 	metaTokens := estimateTokens(metaPrefix)
 	bodyBudgetTokens := maxTokens - metaTokens
@@ -248,21 +273,24 @@ func trimToolResult(ctx context.Context, content string, maxTokens int) string {
 		bodyBudgetTokens = 200
 	}
 	if estimateTokens(body) <= bodyBudgetTokens {
-		return content
-	}
-	// 分层截断：
-	//   - 中度超限（body ≤ 2×预算）：直接走 smartContentCompress 规则压缩，
-	//     结构化数据（表格/JSON）头尾保留损失小，省一次 LLM 摘要调用的延迟与成本；
-	//   - 极度超限（body > 2×预算）：规则压缩丢弃比例过大，优先调 LLM 摘要
-	//     保留关键指标和数字；失败或未配置摘要模型时仍降级到规则压缩。
-	if estimateTokens(body) > 2*bodyBudgetTokens {
-		if summarized := llmSummarizeToolResult(ctx, body); summarized != "" {
-			return joinToolMetadataAndBody(metaLines, summarized)
-		}
+		return joinToolMetadataAndBody(metaLines, body)
 	}
 	maxBodyBytes := int(float64(bodyBudgetTokens) * englishCharsPerToken * 0.8)
 	if maxBodyBytes < 600 {
 		maxBodyBytes = 600
+	}
+	// 表格/序列：按周聚合或等距抽样，保留首尾与数值，不用 LLM 摘要（摘要会丢掉价格序列）。
+	fitted := fitToolResultBody(body, maxBodyBytes)
+	if len(fitted) <= maxBodyBytes || estimateTokens(fitted) <= bodyBudgetTokens {
+		return joinToolMetadataAndBody(metaLines, fitted)
+	}
+	// 非结构化长文本才分层：
+	//   - 中度超限：规则压缩；
+	//   - 极度超限（> 2×预算）且不是 CSV 序列：调 LLM 摘要，失败再降级规则压缩。
+	if estimateTokens(body) > 2*bodyBudgetTokens && len(findCSVBlocks(strings.Split(body, "\n"))) == 0 {
+		if summarized := llmSummarizeToolResult(ctx, body); summarized != "" {
+			return joinToolMetadataAndBody(metaLines, summarized)
+		}
 	}
 	compressedBody := smartContentCompress(body, maxBodyBytes)
 	if !strings.Contains(compressedBody, "已截断") && !strings.Contains(compressedBody, "省略") {

@@ -121,7 +121,9 @@ const formValue = ref({
   feishuPush: {
     enable: false,
     feishuRobot: '',
-    feishuSecret: ''
+    feishuSecret: '',
+    atMode: 'all',
+    atUsers: ''
   },
   feishuBot: {
     enable: false,
@@ -129,6 +131,9 @@ const formValue = ref({
     appSecret: '',
     aiConfigId: 0,
     sysPromptId: 0,
+    asrConfigId: 0,
+    allowMentionAll: false,
+    replyMode: 'auto',
     enableTools: true,
     thinking: false,
     memoryEnable: false,
@@ -165,6 +170,11 @@ const formValue = ref({
   httpProxyEnabled:false,
   binanceProxy:"",
   bitgetProxy:"",
+  binanceApiKey:"",
+  binanceSecretKey:"",
+  binanceTestApiKey:"",
+  binanceTestSecretKey:"",
+  binanceEnableTrade:false,
   okxApiKey:"",
   okxSecretKey:"",
   okxPassphrase:"",
@@ -213,9 +223,14 @@ const formValue = ref({
   enableAgent: false,
   qgqpBId: '',
   updateChannel: 'release',
-  // 广场服务地址固定（定制版不可修改），初始为空，加载配置后由后端下发
+  // 广场服务地址：由后端下发初始值，设置页从白名单域名中选择
   promptPlazaApiBase: '',
 })
+// 广场服务可选地址白名单：由后端 GetSettingConfig 下发（promptPlazaApiOptions），前端仅渲染下拉
+const promptPlazaApiOptions = ref([])
+const promptPlazaApiBaseOptions = computed(() =>
+  promptPlazaApiOptions.value.map(b => ({ label: b, value: b }))
+)
 
 const updateChannelOptions = [
   { label: 'Release（稳定版）', value: 'release' },
@@ -280,7 +295,9 @@ onMounted(() => {
     formValue.value.feishuPush = {
       enable: res.feishuPushEnable,
       feishuRobot: res.feishuRobot,
-      feishuSecret: res.feishuSecret
+      feishuSecret: res.feishuSecret,
+      atMode: res.feishuAtMode || 'all',
+      atUsers: res.feishuAtUsers || ''
     }
     formValue.value.feishuBot = {
       enable: res.feishuBotEnable,
@@ -288,10 +305,14 @@ onMounted(() => {
       appSecret: res.feishuAppSecret || '',
       aiConfigId: res.feishuBotAiConfigId || 0,
       sysPromptId: res.feishuBotSysPromptId || 0,
+      asrConfigId: res.feishuBotAsrConfigId || 0,
+      allowMentionAll: res.feishuBotAllowMentionAll === true,
+      replyMode: res.feishuBotReplyMode || 'auto',
       enableTools: res.feishuBotEnableTools !== false,
       thinking: res.feishuBotThinking === true,
       memoryEnable: res.feishuBotMemoryEnable === true,
-      agentMode: res.feishuBotAgentMode || 'react',
+      // 兼容旧数据：历史上「自动」用空串表示，统一映射为 'auto'，避免 || 'react' 把它错误显示成快速模式
+      agentMode: res.feishuBotAgentMode || 'auto',
       status: 'stopped'
     }
     formValue.value.localPush = {
@@ -327,6 +348,11 @@ onMounted(() => {
     formValue.value.httpProxyMode=res.httpProxyMode || "overseas";
     formValue.value.binanceProxy=res.binanceProxy || "";
     formValue.value.bitgetProxy=res.bitgetProxy || "";
+    formValue.value.binanceApiKey=res.binanceApiKey || "";
+    formValue.value.binanceSecretKey=res.binanceSecretKey || "";
+    formValue.value.binanceTestApiKey=res.binanceTestApiKey || "";
+    formValue.value.binanceTestSecretKey=res.binanceTestSecretKey || "";
+    formValue.value.binanceEnableTrade=res.binanceEnableTrade === true;
     formValue.value.okxApiKey=res.okxApiKey || "";
     formValue.value.okxSecretKey=res.okxSecretKey || "";
     formValue.value.okxPassphrase=res.okxPassphrase || "";
@@ -375,8 +401,11 @@ onMounted(() => {
     formValue.value.enableAgent = res.enableAgent;
     formValue.value.qgqpBId = res.qgqpBId;
     formValue.value.updateChannel = res.updateChannel || 'release';
-    // 广场服务地址固定（定制版不可修改），后端 GetSettingConfig 始终返回固定值；为空时后端按默认地址处理
+    // 广场服务地址与可选域名白名单均由后端下发；为空时后端按默认地址处理
     formValue.value.promptPlazaApiBase = res.promptPlazaApiBase || '';
+    promptPlazaApiOptions.value = res.promptPlazaApiOptions?.length
+      ? res.promptPlazaApiOptions
+      : (res.promptPlazaApiBase ? [res.promptPlazaApiBase] : []);
 
   })
 
@@ -475,11 +504,16 @@ function saveConfig() {
     feishuPushEnable: formValue.value.feishuPush.enable,
     feishuRobot: formValue.value.feishuPush.feishuRobot,
     feishuSecret: formValue.value.feishuPush.feishuSecret,
+    feishuAtMode: formValue.value.feishuPush.atMode,
+    feishuAtUsers: formValue.value.feishuPush.atUsers,
     feishuBotEnable: formValue.value.feishuBot.enable,
     feishuAppId: formValue.value.feishuBot.appId,
     feishuAppSecret: formValue.value.feishuBot.appSecret,
     feishuBotAiConfigId: formValue.value.feishuBot.aiConfigId,
     feishuBotSysPromptId: formValue.value.feishuBot.sysPromptId,
+    feishuBotAsrConfigId: formValue.value.feishuBot.asrConfigId,
+    feishuBotAllowMentionAll: formValue.value.feishuBot.allowMentionAll,
+    feishuBotReplyMode: formValue.value.feishuBot.replyMode,
     feishuBotEnableTools: formValue.value.feishuBot.enableTools,
     feishuBotThinking: formValue.value.feishuBot.thinking,
     feishuBotMemoryEnable: formValue.value.feishuBot.memoryEnable,
@@ -511,6 +545,11 @@ function saveConfig() {
     httpProxyMode:formValue.value.httpProxyMode || "overseas",
     binanceProxy:formValue.value.binanceProxy,
     bitgetProxy:formValue.value.bitgetProxy,
+    binanceApiKey:formValue.value.binanceApiKey,
+    binanceSecretKey:formValue.value.binanceSecretKey,
+    binanceTestApiKey:formValue.value.binanceTestApiKey,
+    binanceTestSecretKey:formValue.value.binanceTestSecretKey,
+    binanceEnableTrade:formValue.value.binanceEnableTrade,
     okxApiKey:formValue.value.okxApiKey,
     okxSecretKey:formValue.value.okxSecretKey,
     okxPassphrase:formValue.value.okxPassphrase,
@@ -559,8 +598,8 @@ function saveConfig() {
     enableAgent: formValue.value.enableAgent,
     qgqpBId: formValue.value.qgqpBId,
     updateChannel: formValue.value.updateChannel,
-    // 广场服务地址固定值（后端 UpdateConfig 也会强制覆盖），不写死域名
-    promptPlazaApiBase: '',
+    // 广场服务地址：提交当前选中值，后端 UpdateConfig 会按白名单校验、非法值回退默认
+    promptPlazaApiBase: formValue.value.promptPlazaApiBase,
   })
 
   if (config.sponsorCode) {
@@ -624,6 +663,19 @@ function sendFeishuTestNotice() {
   }
   const secret = (formValue.value.feishuPush.feishuSecret || '').trim()
   let markdown = "### go-stock 飞书测试\n" + new Date()
+  // 与后端 buildFeishuAtMarks 一致：all(@所有人) / users(@指定成员) / none(不@)
+  const atMode = formValue.value.feishuPush.atMode || 'all'
+  let atMarks = ''
+  if (atMode === 'all') {
+    atMarks = '<at id=all></at>\n'
+  } else if (atMode === 'users') {
+    const ids = (formValue.value.feishuPush.atUsers || '')
+      .split(/[,，;；\s]+/)
+      .map(id => id.replace(/[<>]/g, '').trim())
+      .filter(Boolean)
+    atMarks = ids.map(id => `<at id=${id}></at>`).join('') + (ids.length ? '\n' : '')
+  }
+  markdown = atMarks + markdown
   // 飞书卡片 JSON 2.0 协议：schema="2.0" + body.elements + markdown 元素
   // 文档：https://open.feishu.cn/document/feishu-cards/card-json-v2-components/content-components/rich-text
   let msg = JSON.stringify({
@@ -640,7 +692,7 @@ function sendFeishuTestNotice() {
         elements: [
           {
             tag: "markdown",
-            content: '<at id=all></at>\n' + markdown
+            content: markdown
           }
         ]
       }
@@ -721,13 +773,14 @@ function promptTemplateOptions() {
 }
 
 // 飞书应用机器人「Agent 模式」下拉选项
+// 注意：不能用空字符串表示「自动」——空值保存后会被 || 'react' 回退逻辑覆盖，表现为切换模式保存无效
 function agentModeOptions() {
   return [
     { label: '快速模式（React，多轮工具调用）', value: 'react' },
     { label: '规划模式（先规划再执行）', value: 'plan_execute' },
     { label: '深度模式（任务规划+子Agent委派）', value: 'deepagents' },
     { label: '直接模式（跳过Agent框架，直连OpenAI+工具调用）', value: 'direct' },
-    { label: '自动（根据问题复杂度判断）', value: '' }
+    { label: '自动（根据问题复杂度判断）', value: 'auto' }
   ]
 }
 
@@ -758,7 +811,9 @@ function importConfig() {
       formValue.value.feishuPush = {
         enable: config.feishuPushEnable,
         feishuRobot: config.feishuRobot,
-        feishuSecret: config.feishuSecret
+        feishuSecret: config.feishuSecret,
+        atMode: config.feishuAtMode || 'all',
+        atUsers: config.feishuAtUsers || ''
       }
       formValue.value.feishuBot = {
         enable: config.feishuBotEnable,
@@ -766,10 +821,13 @@ function importConfig() {
         appSecret: config.feishuAppSecret || '',
         aiConfigId: config.feishuBotAiConfigId || 0,
         sysPromptId: config.feishuBotSysPromptId || 0,
+        asrConfigId: config.feishuBotAsrConfigId || 0,
+        allowMentionAll: config.feishuBotAllowMentionAll === true,
+        replyMode: config.feishuBotReplyMode || 'auto',
         enableTools: config.feishuBotEnableTools !== false,
         thinking: config.feishuBotThinking === true,
         memoryEnable: config.feishuBotMemoryEnable === true,
-        agentMode: config.feishuBotAgentMode || 'react',
+        agentMode: config.feishuBotAgentMode || 'auto',
         status: formValue.value.feishuBot.status || 'stopped'
       }
       formValue.value.localPush = {
@@ -801,6 +859,11 @@ function importConfig() {
       formValue.value.httpProxyMode=config.httpProxyMode || "overseas"
       formValue.value.binanceProxy=config.binanceProxy || ""
       formValue.value.bitgetProxy=config.bitgetProxy || ""
+      formValue.value.binanceApiKey=config.binanceApiKey || ""
+      formValue.value.binanceSecretKey=config.binanceSecretKey || ""
+      formValue.value.binanceTestApiKey=config.binanceTestApiKey || ""
+      formValue.value.binanceTestSecretKey=config.binanceTestSecretKey || ""
+      formValue.value.binanceEnableTrade=config.binanceEnableTrade === true
       formValue.value.okxApiKey=config.okxApiKey || ""
       formValue.value.okxSecretKey=config.okxSecretKey || ""
       formValue.value.okxPassphrase=config.okxPassphrase || ""
@@ -1098,7 +1161,7 @@ function deletePrompt(ID) {
             </n-form-item-gi>
 
             <n-form-item-gi :span="11" label="提示词广场地址：" path="promptPlazaApiBase">
-              <n-input type="text" v-model:value="formValue.promptPlazaApiBase" disabled/>
+              <n-select v-model:value="formValue.promptPlazaApiBase" :options="promptPlazaApiBaseOptions" />
               <n-tooltip placement="top">
                 <template #trigger>
                   <n-icon color="#0e7a0d" size="20">
@@ -1108,7 +1171,7 @@ function deletePrompt(ID) {
                 <template #default>
                   <n-gradient-text :type="'warning'">
                   <div style="max-width: 400px;text-align: left">
-                    提示词广场服务接口地址（固定配置，不可修改）
+                    提示词广场服务接口地址（可选不同域名，保存后生效；选中地址不可用时自动回退备用域名）
                   </div>
                   </n-gradient-text>
                 </template>
@@ -1187,6 +1250,21 @@ function deletePrompt(ID) {
                        v-model:value="formValue.feishuPush.feishuSecret"/>
               <n-button type="primary" @click="sendFeishuTestNotice">发送测试通知</n-button>
             </n-form-item-gi>
+            <n-form-item-gi :span="8" v-if="formValue.feishuPush.enable" label="推送 @ 对象："
+                            path="feishuPush.atMode"
+                            title="all=@所有人（默认）；users=@指定成员（需填 open_id）；none=不@任何人。群里未开放@所有人或指定了无效成员时会自动去掉@标记重试发送">
+              <n-select v-model:value="formValue.feishuPush.atMode"
+                        :options="[
+                          {label: '@所有人（默认）', value: 'all'},
+                          {label: '@指定成员', value: 'users'},
+                          {label: '不 @ 任何人', value: 'none'}
+                        ]"/>
+            </n-form-item-gi>
+            <n-form-item-gi :span="14" v-if="formValue.feishuPush.enable && formValue.feishuPush.atMode === 'users'"
+                            label="被 @ 成员 open_id：" path="feishuPush.atUsers">
+              <n-input placeholder="填写群成员的 open_id（ou_xxx），多个用逗号、空格或换行分隔；仅对群成员生效"
+                       v-model:value="formValue.feishuPush.atUsers"/>
+            </n-form-item-gi>
 
           </n-grid>
         </n-card>
@@ -1229,6 +1307,35 @@ function deletePrompt(ID) {
               <n-select v-model:value="formValue.feishuBot.agentMode"
                         :options="agentModeOptions()"/>
             </n-form-item-gi>
+            <n-form-item-gi :span="8" v-if="formValue.feishuBot.enable" label="回答形式"
+                            path="feishuBot.replyMode">
+              <n-select v-model:value="formValue.feishuBot.replyMode"
+                        :options="[
+                          {label: '智能自动（推荐）', value: 'auto'},
+                          {label: '始终图片', value: 'image'},
+                          {label: 'Markdown 卡片', value: 'card'}
+                        ]"/>
+              <n-text depth="3" style="margin-left: 12px; font-size: 12px;">
+                自动按内容长短/表格选择；图片失败会自动降级为卡片
+              </n-text>
+            </n-form-item-gi>
+            <n-form-item-gi :span="8" v-if="formValue.feishuBot.enable" label="语音识别模型"
+                            path="feishuBot.asrConfigId">
+              <n-select v-model:value="formValue.feishuBot.asrConfigId"
+                        :options="aiConfigOptions()"
+                        clearable
+                        placeholder="不选则复用上方 AI 模型配置"/>
+              <n-text depth="3" style="margin-left: 12px; font-size: 12px;">
+                语音消息需 OpenAI 兼容转录模型（如 whisper-1）
+              </n-text>
+            </n-form-item-gi>
+            <n-form-item-gi :span="6" v-if="formValue.feishuBot.enable" label="响应 @所有人"
+                            path="feishuBot.allowMentionAll">
+              <n-switch v-model:value="formValue.feishuBot.allowMentionAll"/>
+              <n-text depth="3" style="margin-left: 12px; font-size: 12px;">
+                默认关闭，仅显式 @机器人 才回复
+              </n-text>
+            </n-form-item-gi>
             <n-form-item-gi :span="6" v-if="formValue.feishuBot.enable" label="启用工具调用"
                             path="feishuBot.enableTools">
               <n-switch v-model:value="formValue.feishuBot.enableTools"/>
@@ -1270,8 +1377,9 @@ function deletePrompt(ID) {
                   1. 在飞书开放平台创建企业自建应用，获取 App ID 和 App Secret<br>
                   2. 启用「机器人」能力，添加事件订阅 im.message.receive_v1<br>
                   3. 事件订阅页选择「使用长连接接收事件」（无需公网 IP）<br>
-                  4. 应用需发布并通过审核；权限需添加「获取用户发给机器人的单聊消息」「获取群组中所有消息」或「获取用户在群组中@机器人的消息」<br>
+                  4. 应用需发布并通过审核；权限需添加「获取用户发给机器人的单聊消息」「获取群组中所有消息」或「获取用户在群组中@机器人的消息」，收发图片/语音还需「获取消息中的资源文件」<br>
                   5. 单聊直接回复；群聊需 @机器人才会回复；多轮对话记忆按 sessionID 自动隔离<br>
+                  6. 图片需在 AI 模型服务配置中开启「支持视觉理解」；语音需选择 OpenAI 兼容转录模型（接口：/v1/audio/transcriptions）<br>
                   文档：https://open.feishu.cn/document/server-side-sdk/golang-sdk-guide/handle-events
                 </div>
               </n-gradient-text>
@@ -1307,9 +1415,9 @@ function deletePrompt(ID) {
                 <n-radio value="global">全局所有请求</n-radio>
               </n-radio-group>
             </n-form-item-gi>
-            <n-form-item-gi v-if="!isCustomBuild" :span="12" title="币圈数据源专用 HTTP 代理，与上方爬虫代理完全独立；覆盖币安合约、OKX、Bitget 及其公告/快讯接口；留空表示直连"
+            <n-form-item-gi v-if="!isCustomBuild" :span="12" title="币圈数据源专用 HTTP 代理，与上方爬虫代理完全独立；覆盖币安合约、OKX、Bitget 及其公告/快讯接口；币安/OKX 均需翻墙，配置后请求将优先走代理（直连兜底）；留空表示直连"
                             label="合约代理(可选)" path="binanceProxy">
-              <n-input type="text" placeholder="如 http://127.0.0.1:7890，留空表示直连" v-model:value="formValue.binanceProxy" clearable/>
+              <n-input type="text" placeholder="如 http://127.0.0.1:7890，配置后币安/OKX 请求优先走代理" v-model:value="formValue.binanceProxy" clearable/>
             </n-form-item-gi>
 
             <!-- 定制版本不含 OKX/合约相关功能，整块隐藏 -->
@@ -1349,10 +1457,10 @@ function deletePrompt(ID) {
               <n-input type="password" show-password-on="click" placeholder="实盘密钥的「口令」（非备注名）" v-model:value="formValue.okxLivePassphrase" clearable/>
             </n-form-item-gi>
             <n-form-item-gi :span="8" path="okxEnableTrade">
-              <template #label>OKX 交易<HelpTip :lines="['AI 助手交易权限总开关：开启后 AI 助手才可实际下单/撤单（如对话中说「用 OKX 市价买入 0.01 BTC」），关闭时仅可查询行情、持仓、账户等只读操作。', '与下方「模拟盘/实盘自动下单」无关：信号自动交易只受各自开关控制，不受此开关限制。']"/></template>
+              <template #label>OKX 交易<HelpTip :lines="['AI 助手交易权限总开关：开启后 AI 助手才可实际下单/撤单（如对话中说「用 OKX 市价买入 0.01 BTC」），关闭时仅可查询行情、持仓、账户等只读操作。', '「合约行情」页的 OKX「模拟盘 / 实盘」交易页签也受此开关控制：开启后才展示对应页签，关闭则隐藏。', '与下方「模拟盘/实盘自动下单」无关：信号自动交易只受各自开关控制，不受此开关限制。']"/></template>
               <n-switch v-model:value="formValue.okxEnableTrade"/>
               <n-text depth="3" style="margin-left: 12px; font-size: 12px;">
-                开启后 AI 助手可实际下单/撤单；关闭时仅允许查询
+                开启后展示 OKX 交易页签，AI 助手可实际下单/撤单；关闭时隐藏页签、仅允许查询
               </n-text>
             </n-form-item-gi>
             <n-form-item-gi :span="8" path="okxSimulated">
@@ -1609,6 +1717,47 @@ function deletePrompt(ID) {
               </n-gradient-text>
             </n-form-item-gi>
             </template><!-- /定制版隐藏 OKX 交易设置 -->
+
+            <!-- 币安（Binance USDT-M 合约）交易 API：模拟盘走 testnet，密钥与实盘完全独立；定制版同样隐藏 -->
+            <template v-if="!isCustomBuild">
+            <n-gi :span="24" v-if="formValue.openAI.enable">
+              <n-divider title-placement="left">币安（Binance）合约交易</n-divider>
+            </n-gi>
+            <n-form-item-gi :span="8" label="模拟盘 API Key" path="binanceTestApiKey">
+              <n-input type="password" show-password-on="click" placeholder="币安测试网 testnet.binancefuture.com 申请的 API Key" v-model:value="formValue.binanceTestApiKey" clearable/>
+            </n-form-item-gi>
+            <n-form-item-gi :span="8" label="模拟盘 Secret Key" path="binanceTestSecretKey">
+              <n-input type="password" show-password-on="click" placeholder="币安测试网申请的 Secret Key" v-model:value="formValue.binanceTestSecretKey" clearable/>
+            </n-form-item-gi>
+            <n-form-item-gi :span="8" path="binanceEnableTrade">
+              <template #label>币安交易<HelpTip :lines="['AI 助手交易权限总开关：开启后 AI 助手才可实际下单/撤单（如对话中说「用币安市价买入 0.01 BTC」），关闭时仅可查询行情、持仓、账户等只读操作。', '「合约行情」页的币安「模拟盘 / 实盘」交易页签也受此开关控制：开启后才展示对应页签，关闭则隐藏。', '手动交易面板（币安模拟盘/实盘）的下单/撤单/平仓同样受此开关控制。']"/></template>
+              <n-switch v-model:value="formValue.binanceEnableTrade"/>
+              <n-text depth="3" style="margin-left: 12px; font-size: 12px;">
+                开启后展示币安交易页签，AI 助手可实际下单/撤单；关闭时隐藏页签、仅允许查询
+              </n-text>
+            </n-form-item-gi>
+            <n-form-item-gi :span="8" label="实盘 API Key" path="binanceApiKey">
+              <n-input type="password" show-password-on="click" placeholder="币安主网（fapi.binance.com）创建的 API Key，需开通合约交易权限" v-model:value="formValue.binanceApiKey" clearable/>
+            </n-form-item-gi>
+            <n-form-item-gi :span="8" label="实盘 Secret Key" path="binanceSecretKey">
+              <n-input type="password" show-password-on="click" placeholder="币安主网创建的 Secret Key" v-model:value="formValue.binanceSecretKey" clearable/>
+            </n-form-item-gi>
+            <n-form-item-gi :span="24">
+              <n-gradient-text type="info">
+                <div style="font-size: 12px; line-height: 1.6;">
+                  配置说明：<br>
+                  1. 在币安「API 管理」创建 API Key，权限勾选「读取」与「合约交易」（启用期货），建议绑定本机出口 IP 白名单<br>
+                  2. 模拟盘走币安测试网 testnet.binancefuture.com：需在测试网单独注册并申请 API Key（与主网密钥完全不通用），
+                     测试网通过 GitHub 登录即可申请，自带模拟资金<br>
+                  3. 手动交易环境由「合约行情」页的「币安模拟盘 / 币安实盘」双页签显式决定（各自固定用对应密钥，互不影响）；
+                     AI 助手中说「查一下我的币安持仓」「用币安市价买入 0.01 BTC」即可调用（env 参数指定环境）<br>
+                  4. 数量单位为基础币数量（BTCUSDT 的 0.01 即 0.01 BTC）；止盈止损随下单附带（触发后市价全平），
+                     持仓模式（单向/双向）自动适配，双向持仓账户开仓需指定 LONG/SHORT<br>
+                  5. 国内网络无法直连币安时，请配置上方「合约代理」（与 OKX/Bitget 共用同一代理设置）
+                </div>
+              </n-gradient-text>
+            </n-form-item-gi>
+            </template><!-- /定制版隐藏币安交易设置 -->
 
 
             <n-gi :span="24" v-if="formValue.openAI.enable">

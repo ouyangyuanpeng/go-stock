@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"go-stock/backend/agent/tools"
 	"go-stock/backend/data"
+	"go-stock/backend/data/assistant"
+	httpclient "go-stock/backend/data/httpclient"
 	"go-stock/backend/logger"
 	"io"
 	"os"
@@ -275,6 +277,13 @@ func (receiver StockAiAgent) ChatWithContext(ctx context.Context, req ChatReques
 			}
 		}
 
+		// ============================================================
+		// sysPrompt 组装：静态前缀 + 运行时后缀 两段式（provider 前缀缓存友好）。
+		// 静态前缀（byte 级稳定）：persona/模板 + 全部静态规则段 + 模式段。
+		// 运行时后缀：项目指令 / 用户偏好 / 自我进化文件层在前，时间、大盘、本轮召回、会话标的在后。
+		// 易变内容必须统一放末尾，否则 DeepSeek/Claude/硅基流动等 provider 的
+		// 前缀缓存（命中价约为全价的 1/10）每轮全量失效。
+		// ============================================================
 		sysPrompt := ""
 		metaSysPromptVersion := 0
 		if sysPromptOverride != "" {
@@ -289,43 +298,32 @@ func (receiver StockAiAgent) ChatWithContext(ctx context.Context, req ChatReques
 		// 不含随后拼接的静态规则与时间上下文，避免哈希随日期/时间漂移。
 		strategyPrompt := sysPrompt
 
-		// 静态规则段（强制规则 + 合规边界）— 进程级缓存，详见 sysprompt_cache.go
-		sysPrompt += staticRulesHead
-		sysPrompt += staticRulesCompliance
-
-		sysPrompt += buildAgentTimeContext()
-		// 注入自进化层：SOUL.md（进化规则）+ MEMORY.md（长期记忆）+ 最近 LEARNINGS + 历史相关经验。
-		// 对标 Hermes Agent 动态 Prompt：运行时按需组装记忆与规则到系统提示词，跨会话生效。
-		// 历史相关经验优先走向量检索（按当前问题语义召回 Top-K），向量库未就绪时降级到文件名扫描。
-		// 文件全部缺失时返回空字符串，不影响主流程。
-		sysPrompt += buildSelfEvolutionPrompt(deepAgentRootDir(), question)
-		// 注入项目级指令文件（.go-stock.md / AGENTS.md，递归向上查找）
-		// 与用户偏好（<exe_dir>/memory/user_profile.md），均可能为空。
-		sysPrompt += loadProjectInstructions("")
-		sysPrompt += loadUserProfile()
-
-		// 静态规则段（错误恢复 + 并行引导 + 检索规范）— 进程级缓存，详见 sysprompt_cache.go
-		sysPrompt += staticRulesTail
-		sysPrompt += staticRulesParallel
-		sysPrompt += staticRulesRetrieval
+		// ---- 运行时后缀：稳定段在前，易变段在后，保证前缀缓存能盖住文件层 ----
+		// 稳定：项目指令、用户偏好、SOUL/MEMORY/LEARNINGS（与问题、时钟无关）。
+		// 易变：当前时间与大盘、按问题召回。会话标的在后面单独追加。
+		evolution, recall := buildSelfEvolutionParts(deepAgentRootDir(), question)
+		runtimeSections := assembleRuntimeSuffix(
+			loadProjectInstructions(""),
+			loadUserProfile(),
+			evolution,
+			buildAgentTimeContext(),
+			recall,
+		)
 
 		// 推荐记录保存规则（默认开启）：提示词回测调用跳过。
 		// 优先取显式标记 req.IsPromptBacktest（不可伪造）；字符串启发式匹配仅作
 		// 兼容旧调用方的兜底，见 isPromptBacktestCall 注释。
-		isBacktest := req.IsPromptBacktest || isPromptBacktestCall(question, sysPrompt)
-		if !isBacktest {
-			sysPrompt += staticRulesRecommendSave
-		}
+		// 匹配内容为静态规则段 + 运行时段（不含 RecommendSave 自身），与重组前语义等价
+		//（Contains 判定与段落顺序无关）。
+		staticRulesOnly := strategyPrompt + staticRulesHead + staticRulesCompliance +
+			staticRulesTail + staticRulesParallel + staticRulesRetrieval + staticRulesOutput
+		isBacktest := req.IsPromptBacktest || isPromptBacktestCall(question, staticRulesOnly+runtimeSections)
+		planExecuteMode := stockAiAgent.instance != nil && stockAiAgent.instance.Mode == PlanExecute
 
-		// 任务规划模板：仅在 PlanExecute 模式下注入，引导模型输出结构化任务清单
-		if stockAiAgent.instance != nil && stockAiAgent.instance.Mode == PlanExecute {
-			sysPrompt += staticRulesPlanExecute
-		}
-
-		// 思考模式引导：开启 thinking 时引导模型分步推理
-		if thinkingMode {
-			sysPrompt += staticRulesThinking
-		}
+		// ---- 静态前缀：全部静态规则段 + 模式段（进程级常量，byte 级稳定）----
+		sysPrompt = assembleStaticSysPromptPrefix(strategyPrompt, isBacktest, planExecuteMode, thinkingMode)
+		// ---- 运行时后缀统一追加到末尾 ----
+		sysPrompt += runtimeSections
 
 		// 会话状态跟踪：从用户问题中提取股票代码，注入当前分析标的
 		sysPrompt += buildSessionContext(question)
@@ -356,11 +354,13 @@ func (receiver StockAiAgent) ChatWithContext(ctx context.Context, req ChatReques
 		if historyBudget < 0 {
 			historyBudget = 0
 		}
-		logger.SugaredLogger.Infof("token 预算: maxInput=%d sysPrompt=%d question=%d tools=%d historyBudget=%d",
-			maxInputTokens, sysPromptTokens, questionTokens, toolTokens, historyBudget)
+		historyRawTokens := estimateMessagesTokens(historyMessages)
 		if len(historyMessages) > 0 && historyBudget > 0 {
 			historyMessages = trimHistoryMessages(historyMessages, historyBudget)
 		}
+		// 拆分静态前缀与运行时后缀 token，用于验证前缀缓存命中率（P0-2 前缀稳定化）。
+		logger.SugaredLogger.Infof("token 预算: maxInput=%d sysPrompt=%d(sysPrefixStatic=%d runtimeSuffix=%d) question=%d tools=%d historyRaw=%d historyTrimmed=%d historyBudget=%d",
+			maxInputTokens, sysPromptTokens, sysPromptTokens-estimateTokens(runtimeSections), estimateTokens(runtimeSections), questionTokens, toolTokens, historyRawTokens, estimateMessagesTokens(historyMessages), historyBudget)
 
 		var messages []*schema.Message
 		messages = append(messages, &schema.Message{
@@ -457,14 +457,18 @@ func (receiver StockAiAgent) ChatWithContext(ctx context.Context, req ChatReques
 		if sysPromptId != nil {
 			metaSysPromptId = *sysPromptId
 		}
+		// 用户提示词模板 ID：前端把选中模板内容原样作为 question 下发，此处按内容
+		// 前缀反查并快照，供「提示词模板 → 回测」统计归因使用（含定时任务等无前端参数的路径）。
+		metaUserPromptId := matchUserPromptTemplateID(question)
 		ctx = tools.WithAgentMeta(ctx, tools.AgentMeta{
 			ModelName:        actualModelName,
 			ConfigName:       actualConfigName,
 			SystemPrompt:     sysPrompt,
 			UserPrompt:       question,
 			SysPromptId:      metaSysPromptId,
+			UserPromptId:     metaUserPromptId,
 			SysPromptVersion: metaSysPromptVersion,
-			SysPromptHash:    data.ShortPromptHash(strategyPrompt),
+			SysPromptHash:    assistant.ShortPromptHash(strategyPrompt),
 			SkillId:          skillDirName,
 			IsPromptBacktest: isBacktest,
 		})
@@ -1279,7 +1283,8 @@ func createFallbackReactAgent(ctx context.Context, stockAiAgent *StockAiAgent, t
 	if question == "" {
 		question = "继续分析"
 	}
-	allTools := getToolsByQuestion(question, mcpInjectContextFor(question, stockAiAgent.sysPromptHint), false)
+	// 与 GetStockAiAgent 一致：回退到 React 同样要做工具 token 预算裁剪
+	allTools := getToolsByQuestionWithinBudget(question, mcpInjectContextFor(question, stockAiAgent.sysPromptHint), false, getToolsTokenBudget(cfg))
 	instance, instErr := createReactAgent(ctx, toolableChatModel, allTools, cfg)
 	if instErr != nil || instance == nil || instance.ReactAgent == nil {
 		logger.SugaredLogger.Errorf("createFallbackReactAgent: createReactAgent failed: %v", instErr)
@@ -2141,8 +2146,8 @@ func imageDataToBase64(img string, needMime bool) (mimeType, raw string, err err
 	if !strings.HasPrefix(img, "http://") && !strings.HasPrefix(img, "https://") {
 		return "", "", fmt.Errorf("不支持的图片格式（仅 http(s) 外链或 data URL）")
 	}
-	// 下载外链图片转 base64（外链多为海外图床，跟随全局 HttpProxy）
-	resp, err := data.CreateGlobalProxiedHTTPClient(60 * time.Second).R().Get(img)
+	// 下载外链图片转 base64（属抓取网页数据，走全局爬虫代理；国内图床直连避免被代理断连）
+	resp, err := httpclient.CreateProxiedHTTPClient(60*time.Second, data.ResolveProxyURLForEndpoint(img)).R().Get(img)
 	if err != nil {
 		return "", "", fmt.Errorf("下载图片失败: %w", err)
 	}

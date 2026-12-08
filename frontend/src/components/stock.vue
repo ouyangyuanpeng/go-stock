@@ -102,8 +102,10 @@ import {useRoute, useRouter} from 'vue-router'
 import MoneyTrend from "./moneyTrend.vue";
 import StockSparkLine from "./stockSparkLine.vue";
 import StockLightweightKlineChart from "./StockLightweightKlineChart.vue";
+import {renderMarkdown} from '../markdown';
 import { KLINE_MODAL_CONTENT_STYLE, KLINE_MODAL_STYLE, useKlineModalFit } from "./kline/useKlineModalFit";
 import { resolveStockName } from "./kline/stockName";
+import { getEffectiveVip } from '../utils/vipStatus'
 
 const route = useRoute()
 const router = useRouter()
@@ -1075,12 +1077,8 @@ onBeforeMount(() => {
           }),
       title: '发现新版本: ' + msg.tag_name,
       content: () => {
-        return h('div', {
-          style: {
-            'text-align': 'left',
-            'font-size': '14px',
-          }
-        }, {default: () => msg.commit?.message})
+        // 优先展示 Release 说明（body），并渲染其 Markdown 格式
+        return renderMarkdown(msg.body || msg.commit?.message, {'font-size': '14px'})
       },
       duration: 5000,
       meta: "发布时间:" + formattedDate,
@@ -1113,14 +1111,13 @@ onBeforeMount(() => {
             src: icon.value
           }),
       title: '更新需要管理员权限',
-      content: () => {
-        return h('div', {
-          style: {
-            'text-align': 'left',
-            'font-size': '14px',
-          }
-        }, { default: () => '新版本 ' + (msg.version || '') + ' 下载完成，但自动替换文件需要管理员权限。请以管理员身份重启程序后再次检查更新。' })
-      },
+    content: () => {
+      const children = [h('div', { style: { 'margin-bottom': '8px' } }, {
+        default: () => '新版本 ' + (msg.version || '') + ' 下载完成，但自动替换文件需要管理员权限。请以管理员身份重启程序后再次检查更新。'
+      })]
+      if (msg?.message) children.push(renderMarkdown(msg.message, { 'font-size': '13px' }))
+      return h('div', { style: { 'text-align': 'left', 'font-size': '14px' } }, { default: () => children })
+    },
       duration: 15000,
       action: () => {
         return h(NButton, {
@@ -3124,7 +3121,7 @@ function fromEastMoneyCode(emCode) {
 
 async function refreshEffectiveVip() {
   try {
-    const r = await GetEffectiveSponsorVip()
+    const r = await getEffectiveVip()
     const active = !!r?.active
     const lvl = Number(r?.vipLevel ?? 0)
     vipLevel.value = active && !Number.isNaN(lvl) ? lvl : 0
